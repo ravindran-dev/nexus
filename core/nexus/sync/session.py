@@ -54,6 +54,9 @@ class SyncSession:
         self.closed = asyncio.Event()
         self.peer_summary: dict | None = None
         self.initial_sync_done = asyncio.Event()
+        # Admin side: the peer is not enrolled yet. The session carries nothing but its
+        # JOIN_REQUEST until an administrator approves it (see NexusNode.approve_join).
+        self.joining = node.replica.membership.public_key(self.peer_id) is None
 
     # ------------------------------------------------------------------ lifecycle
     async def run(self) -> None:
@@ -63,7 +66,15 @@ class SyncSession:
         self.node.store.audit("peer_connected", peer=self.peer_id, transport=self.transport, address=self.address)
         self._tasks = [asyncio.create_task(self._guard(c)) for c in (self._reader(), self._pusher(), self._heartbeat())]
         try:
-            await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
+            if self.node.replica.role is None:
+                # We are the unenrolled side: ask to join. The admin answers with JOIN_STATUS
+                # and, once approved, our membership certificate arrives through normal sync.
+                await self.link.send({"t": L.JOIN_REQUEST.value, "display_name": self.node.config.display_name[:80],
+                                      "platform": self.node.config.platform, "requested_role": self.node.config.requested_role})
+            if self.joining:
+                self.node.register_join_request(self)
+            else:
+                await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
             await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
         except Exception as exc:  # noqa: BLE001
             self.close_reason = str(exc)[:120]
@@ -96,8 +107,16 @@ class SyncSession:
         self.node.store.audit("peer_disconnected", peer=self.peer_id, reason=reason)
         self.node._session_closed(self)
 
+    async def upgrade(self) -> None:
+        """Peer was just enrolled: become a normal sync session."""
+        self.joining = False
+        await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
+        await self._on_summary({"t": L.SYNC_REQUEST.value, "summary": self.peer_summary or {"vv": {}, "extras": {}}})
+
     # ------------------------------------------------------------------ outbound
     def push(self, env: Envelope) -> None:
+        if self.joining:
+            return
         if self.peer_summary is not None and self.node.store.summary_covers(self.peer_summary, env.origin, env.seq):
             return
         if env.relay.received_from == self.peer_id:
@@ -134,8 +153,11 @@ class SyncSession:
             if time.monotonic() - self.last_rx > PEER_TIMEOUT_S:
                 log.info("peer %s timed out", self.peer_id[:8])
                 return
-            await self.link.send({"t": L.HEARTBEAT.value, "summary": self.node.store.summary(),
-                                  "status": self.node.peer_status()})
+            if self.joining:
+                await self.link.send({"t": L.HEARTBEAT.value})  # liveness only: nothing leaks before approval
+            else:
+                await self.link.send({"t": L.HEARTBEAT.value, "summary": self.node.store.summary(),
+                                      "status": self.node.peer_status()})
 
     # ------------------------------------------------------------------ inbound
     async def _reader(self) -> None:
@@ -145,6 +167,19 @@ class SyncSession:
                 continue  # partitioned: frames are lost
             self.last_rx = time.monotonic()
             t = msg.get("t")
+            if t == L.JOIN_REQUEST.value:
+                if self.joining:
+                    self.node.update_join_request(self.peer_id, msg)
+                continue
+            if t == L.JOIN_STATUS.value:
+                self.node.join_state = str(msg.get("state", ""))[:20]
+                continue
+            if self.joining:
+                if t in (L.SYNC_REQUEST.value, L.HEARTBEAT.value) and isinstance(msg.get("summary"), dict):
+                    self.peer_summary = msg["summary"]  # remembered; acted on only after approval
+                elif t == L.BYE.value:
+                    return
+                continue
             if t in (L.SYNC_REQUEST.value, L.HEARTBEAT.value):
                 await self._on_summary(msg)
             elif t == L.SYNC_RESPONSE.value:
@@ -160,7 +195,8 @@ class SyncSession:
     async def _on_summary(self, msg: dict) -> None:
         summary = msg.get("summary")
         if not isinstance(summary, dict):
-            self.invalid += 1
+            if msg.get("t") != L.HEARTBEAT.value:  # a bare heartbeat (join session) is liveness only
+                self.invalid += 1
             return
         self.peer_summary = summary
         status = msg.get("status") if isinstance(msg.get("status"), dict) else None

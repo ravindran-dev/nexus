@@ -48,7 +48,7 @@ class ReportIn(_M):
     severity: int = Field(ge=1, le=5)
     people_affected: Optional[int] = None
     needs: list[dict] = Field(default_factory=list)
-    synthetic: bool = True
+    synthetic: bool = False
 
 
 class ObservationIn(_M):
@@ -60,7 +60,7 @@ class ObservationIn(_M):
     accuracy_m: int = 30
     reported_urgency: int = 3
     stance: Literal["supports", "contradicts"] = "supports"
-    synthetic: bool = True
+    synthetic: bool = False
 
 
 class ResourceIn(_M):
@@ -72,7 +72,7 @@ class ResourceIn(_M):
     lat: float
     lon: float
     accuracy_m: int = 20
-    synthetic: bool = True
+    synthetic: bool = False
 
 
 class ResourceUpdateIn(_M):
@@ -122,6 +122,15 @@ class ConnectIn(_M):
     address: str
 
 
+class ApproveJoinIn(_M):
+    role: Literal["civilian_reporter", "rescue_volunteer", "authorized_responder", "incident_coordinator", "observer"]
+    display_name: str = Field(default="", max_length=80)
+
+
+class RevokeIn(_M):
+    reason: str = Field(min_length=1, max_length=200)
+
+
 class PartitionIn(_M):
     isolate: list[str] = Field(default_factory=list)  # peer ids this node can no longer reach
 
@@ -133,16 +142,10 @@ def _loc(lat: float, lon: float, acc: int, source: str = "manual", label: str | 
             "label": label}
 
 
-def create_app(node, token: str | None = None, cluster: list[dict] | None = None) -> FastAPI:
-    """``cluster``: other dashboards of a local multi-node demo ([{label, url}]), shown in the Live Demo view."""
+def create_app(node, token: str | None = None) -> FastAPI:
     app = FastAPI(title="NEXUS local gateway", version=__version__,
                   description="Local, offline API of one NEXUS node. Not a cloud service.")
     token = token or os.environ.get("NEXUS_API_TOKEN")
-    if cluster and node.config.demo_mode and not token:
-        # Local multi-node demo only: let the dashboards on the other loopback ports read/drive this node.
-        from fastapi.middleware.cors import CORSMiddleware
-        app.add_middleware(CORSMiddleware, allow_origin_regex=r"^http://(127\.0\.0\.1|localhost):\d+$",
-                           allow_methods=["*"], allow_headers=["*"])
     clients: set[WebSocket] = set()
 
     def auth(request: Request):
@@ -252,15 +255,17 @@ def create_app(node, token: str | None = None, cluster: list[dict] | None = None
         return node.agents.call("resource", "inventory") if node.agents else list(node.state()["resources"].values())
 
     @app.get("/api/map", dependencies=D)
-    async def map_data():
-        g = node.road_graph
+    async def map_data(graph: bool = True):
+        g = node.road_graph if graph else None
         st = node.state()
         roads = node.graph().road_status_map()
-        out = {"graph": None, "incidents": [], "resources": [], "observations": []}
+        out = {"graph": None, "incidents": [], "resources": [], "observations": [], "roads": roads}
         if g:
-            out["graph"] = {"name": g.name, "license": g.license, "nodes": {k: list(v) for k, v in g.nodes.items()},
+            out["graph"] = {"name": g.name, "license": g.license, "synthetic": g.synthetic, "water": g.water,
+                            "nodes": {k: list(v) for k, v in g.nodes.items()},
                             "segments": [{"id": s.segment_id, "a": s.a, "b": s.b, "name": s.name, "flood_prone": s.flood_prone,
-                                          "class": s.road_class, "status": roads.get(s.segment_id, "unknown")} for s in g.segments.values()]}
+                                          "class": s.road_class, "status": roads.get(s.segment_id, "unknown"),
+                                          "geom": s.geom} for s in g.segments.values()]}
         ass = node.assessment()
         for i in st["incidents"].values():
             out["incidents"].append({"id": i["id"], "title": i["title"], "category": i["category"], "location": i["location"],
@@ -411,7 +416,7 @@ def create_app(node, token: str | None = None, cluster: list[dict] | None = None
             rows.append({"event_id": env.event_id, "type": env.event_type, "origin": env.origin[:8], "seq": env.seq,
                          "lamport": env.lamport, "created_at": env.body["created_at"], "hops": env.relay.hops, "payload": p})
         return {"exported_at": int(time.time() * 1000), "node": node.node_id[:8], "redacted": redact, "events": rows,
-                "notice": "SYNTHETIC demo data. Not an official emergency record."}
+                "notice": "Redacted export of this device's event log. Not an official emergency record."}
 
     # ------------------------------------------------------------------ write
     @app.post("/api/reports", dependencies=D)
@@ -479,9 +484,56 @@ def create_app(node, token: str | None = None, cluster: list[dict] | None = None
         node.pause(paused)
         return {"paused": node.paused}
 
-    @app.get("/api/demo/cluster", dependencies=D)
-    async def demo_cluster():
-        return {"nodes": cluster or [], "demo_mode": node.config.demo_mode}
+    # ------------------------------------------------------------------ joining
+    @app.get("/api/join", dependencies=D)
+    async def join_info():
+        st = node.state()
+        return {"is_admin": node.is_admin, "accept_joins": node.config.accept_joins, "code": node.join_code(),
+                "group": node.group.to_dict(), "enrolled": node.replica.role is not None, "join_state": node.join_state,
+                "fingerprint": node.status()["fingerprint"],
+                "requests": sorted(node.join_requests.values(), key=lambda r: -r["at"]), "members": st["members"]}
+
+    @app.get("/api/join/qr.svg", dependencies=D)
+    async def join_qr():
+        import io
+        import segno
+        buf = io.BytesIO()
+        segno.make(node.join_code(), error="m").save(buf, kind="svg", scale=6, border=2, dark="#0b1220", light="#ffffff",
+                                                     xmldecl=False, svgns=True)
+        from fastapi.responses import Response
+        return Response(buf.getvalue(), media_type="image/svg+xml")
+
+    @app.post("/api/join/{nid}/approve", dependencies=D)
+    async def join_approve(nid: str, j: ApproveJoinIn):
+        if not node.is_admin:
+            raise HTTPException(403, "only the group administrator can approve devices")
+        try:
+            env = await node.approve_join(nid, j.role, j.display_name)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        return {"event_id": env.event_id}
+
+    @app.post("/api/join/{nid}/reject", dependencies=D)
+    async def join_reject(nid: str):
+        if not node.is_admin:
+            raise HTTPException(403, "only the group administrator can reject devices")
+        await node.reject_join(nid)
+        return {"rejected": nid}
+
+    @app.post("/api/join/accepting", dependencies=D)
+    async def join_accepting(accept: bool):
+        if not node.is_admin:
+            raise HTTPException(403, "admin only")
+        node.config.accept_joins = accept
+        return {"accept_joins": accept}
+
+    @app.post("/api/members/{nid}/revoke", dependencies=D)
+    async def revoke(nid: str, r: RevokeIn):
+        if not node.is_admin:
+            raise HTTPException(403, "only the group administrator can revoke devices")
+        return act(node.replica.revoke_membership, nid, r.reason)
 
     @app.post("/api/demo/partition", dependencies=D)
     async def partition(p: PartitionIn):

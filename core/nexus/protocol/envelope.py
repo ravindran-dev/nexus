@@ -77,6 +77,8 @@ class LinkMessage(str, Enum):
     SYNC_RESPONSE = "SYNC_RESPONSE"    # batch of events the peer lacks
     ACK = "ACK"                        # durable receipt of event ids
     BYE = "BYE"
+    JOIN_REQUEST = "JOIN_REQUEST"      # unenrolled device -> admin: {display_name, platform, requested_role}
+    JOIN_STATUS = "JOIN_STATUS"        # admin -> unenrolled device: {state: pending|rejected}
 
 
 BODY_FIELDS = {

@@ -199,6 +199,31 @@ class MdnsDiscovery:
             await self.zc.async_close()
 
 
+def local_ipv4s() -> list[str]:
+    """Non-loopback IPv4 addresses of this machine (Wi-Fi / hotspot / Ethernet first)."""
+    ips: list[tuple[int, str]] = []
+    try:
+        import fcntl
+        for _, name in socket.if_nameindex():
+            if name == "lo" or name.startswith(("docker", "veth", "br-", "virbr", "tun", "tailscale")):
+                continue
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                try:
+                    packed = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", name[:15].encode()))  # SIOCGIFADDR
+                except OSError:
+                    continue
+                ip = socket.inet_ntoa(packed[20:24])
+                rank = 0 if name.startswith(("wl", "ap", "swlan")) else 1
+                ips.append((rank, ip))
+    except (ImportError, OSError, AttributeError):
+        pass
+    out = [ip for _, ip in sorted(ips)]
+    if not out:
+        ip = _local_ip()
+        out = [] if ip.startswith("127.") else [ip]
+    return out
+
+
 def _local_ip() -> str:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:

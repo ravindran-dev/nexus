@@ -25,17 +25,18 @@ class GroupConfig:
     group_id: str
     name: str
     admin_public_key: str
+    admin_name: str = "Group administrator"
 
     @property
     def admin_node_id(self) -> str:
         return node_id_from_public_key(self.admin_public_key)
 
     def to_dict(self) -> dict:
-        return {"group_id": self.group_id, "name": self.name, "admin_public_key": self.admin_public_key}
+        return {"group_id": self.group_id, "name": self.name, "admin_public_key": self.admin_public_key, "admin_name": self.admin_name}
 
     @classmethod
     def from_dict(cls, d: dict) -> "GroupConfig":
-        return cls(d["group_id"], d["name"], d["admin_public_key"])
+        return cls(d["group_id"], d["name"], d["admin_public_key"], str(d.get("admin_name") or "Group administrator")[:80])
 
     def save(self, path: str | Path) -> None:
         Path(path).write_text(json.dumps(self.to_dict(), indent=2))
@@ -65,7 +66,7 @@ class Membership:
         self.revoked: dict[str, int] = {}  # node_id -> max_valid_seq
         # The administrator is a member by definition of the group.
         self.certs[group.admin_node_id] = MembershipCert(
-            group.admin_node_id, group.admin_public_key, Role.ADMINISTRATOR.value, "Group administrator",
+            group.admin_node_id, group.admin_public_key, Role.ADMINISTRATOR.value, group.admin_name,
             0, 2**53 - 1, "genesis")
 
     def public_key(self, node_id: str) -> str | None:

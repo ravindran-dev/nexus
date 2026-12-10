@@ -1,575 +1,476 @@
-/* NEXUS operations dashboard — vanilla JS, talks only to local node APIs (no internet). */
+/* NEXUS dashboard — vanilla JS; talks only to this device's local API. No popups: forms are
+   inline, confirmations are two-step buttons, feedback goes to the status line in the top bar. */
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const S = { view: "overview", status: null, feed: [], algo: "mincost", token: localStorage.getItem("nexus.token") || "", detail: null, cluster: [] };
-const LABELS = { unverified: ["Unverified", "b-amber"], partially_corroborated: ["Partially corroborated", "b-blue"],
+const S = { view: "map", status: null, overview: null, names: {}, algo: "mincost", token: localStorage.getItem("nexus.token") || "",
+  graph: null, P: null, map: { tab: "list", sel: null, road: null, loc: null, vb: null }, detail: null };
+const LABELS = { unverified: ["Unverified", "b-amber"], partially_corroborated: ["Partly corroborated", "b-blue"],
   multi_source_corroborated: ["Corroborated", "b-teal"], conflicting: ["Conflicting", "b-red"], resolved: ["Resolved", "b-muted"], stale: ["Stale", "b-amber"] };
 const SEV = { 5: "Critical", 4: "High", 3: "Moderate", 2: "Low", 1: "Minimal" };
-const SEVCOL = { 5: "#ff5a67", 4: "#ff8a4c", 3: "#ffb547", 2: "#7d8ba3", 1: "#7d8ba3" };
-const ROAD = { blocked: ["#ff5a67", "0", 5], flooded: ["#5aa9ff", "7 5", 5], passable: ["#3ddc84", "0", 3.5] };
-const NODECOL = { A: "#2ee6c5", B: "#5aa9ff", C: "#a78bfa", D: "#ffb547" };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SEVCOL = { 5: "#ff5a67", 4: "#ff8a4c", 3: "#ffb547", 2: "#8b97ad", 1: "#8b97ad" };
+const ROADST = { blocked: "#ff5a67", flooded: "#5aa9ff", passable: "#3ddc84" };
+const CATS = [["stranded_people", "Stranded people"], ["flooding", "Flooding"], ["medical", "Medical"], ["blocked_road", "Blocked road"], ["shelter_need", "Shelter need"],
+  ["supply_need", "Supply need"], ["structural_damage", "Structural damage"], ["fire", "Fire"], ["power_outage", "Power outage"], ["other", "Other"]];
+const RTYPES = ["boat", "vehicle", "rescue_team", "medical_team", "first_aid_kit", "shelter", "food_water", "generator", "comm_equipment"];
+const ROLES = ["civilian_reporter", "rescue_volunteer", "authorized_responder", "incident_coordinator", "observer"];
 
-async function api(path, opts = {}, base = "") {
+async function api(path, opts = {}) {
   const headers = Object.assign({ "Content-Type": "application/json" }, S.token ? { Authorization: "Bearer " + S.token } : {}, opts.headers || {});
   if (opts.body instanceof FormData) delete headers["Content-Type"];
-  const r = await fetch(base + path, Object.assign({}, opts, { headers }));
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
   const txt = await r.text();
   let data; try { data = txt ? JSON.parse(txt) : null; } catch { data = txt; }
   if (!r.ok) throw new Error((data && data.detail && (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail))) || r.statusText);
   return data;
 }
-const post = (p, body, base = "") => api(p, { method: "POST", body: body instanceof FormData ? body : JSON.stringify(body || {}) }, base);
-function toast(msg, err) { const d = document.createElement("div"); d.className = err ? "err" : ""; d.textContent = msg; $("#toast").appendChild(d); setTimeout(() => d.remove(), 4500); }
-function age(ms) { if (ms == null) return "—"; const s = Math.max(0, (Date.now() - ms) / 1000); if (s < 60) return Math.round(s) + "s ago"; if (s < 3600) return Math.round(s / 60) + " min ago"; if (s < 86400) return (s / 3600).toFixed(1) + " h ago"; return Math.round(s / 86400) + " d ago"; }
-const short = (id) => esc(String(id || "").slice(0, 8));
-const sev = (n) => `<span class="sev sev${n}" title="severity ${n}">${n} ${SEV[n] || ""}</span>`;
-function label(l) { const [t, c] = LABELS[l] || [l || "—", "b-muted"]; return `<span class="badge ${c}">${esc(t)}</span>`; }
-function confBar(c) { const p = Math.round((c || 0) * 100); const cls = p >= 70 ? "" : p >= 40 ? "amber" : "red"; return `<div title="confidence ${p}%" style="min-width:110px"><div class="bar ${cls}"><i style="width:${p}%"></i></div><span class="small muted">${p}% confidence</span></div>`; }
-const role = () => S.status && S.status.role;
+const post = (p, body) => api(p, { method: "POST", body: body instanceof FormData ? body : JSON.stringify(body || {}) });
+let flashT;
+function flash(msg, err = false) { const f = $("#flash"); f.textContent = msg; f.className = "flash on " + (err ? "err" : "ok"); clearTimeout(flashT); flashT = setTimeout(() => f.classList.remove("on"), 4500); }
+function age(ms) { if (ms == null) return "—"; const s = Math.max(0, (Date.now() - ms) / 1000); if (s < 60) return "just now"; if (s < 3600) return Math.round(s / 60) + " min ago"; if (s < 86400) return (s / 3600).toFixed(1) + " h ago"; return Math.round(s / 86400) + " d ago"; }
+const who = (id) => id === S.status?.node_id ? "this device" : esc(S.names[id] || String(id || "").slice(0, 8));
+const pretty = (t) => String(t || "").replaceAll("_", " ");
+const sev = (n) => `<span class="sev sev${n}">${n} ${SEV[n] || ""}</span>`;
+const label = (l) => { const [t, c] = LABELS[l] || [l || "—", "b-muted"]; return `<span class="badge ${c}">${esc(t)}</span>`; };
+const confBar = (c) => { const p = Math.round((c || 0) * 100); return `<div style="min-width:110px"><div class="bar ${p >= 70 ? "" : p >= 40 ? "amber" : "red"}"><i style="width:${p}%"></i></div><span class="small muted">${p}% confidence</span></div>`; };
+const role = () => S.status?.role;
 const isCoord = () => ["incident_coordinator", "administrator"].includes(role());
-const canPropose = () => ["authorized_responder", "incident_coordinator", "administrator"].includes(role());
-const prettyType = (t) => String(t || "").replaceAll("_", " ");
-const digestColor = (d) => { const h = parseInt(String(d || "0").slice(0, 6), 16) || 0; return `hsl(${h % 360} 75% 58%)`; };
-
-/* small modal used instead of prompt()/confirm() */
-function ask(title, { value = "", placeholder = "", ok = "Confirm", text = "", input = true } = {}) {
-  return new Promise((resolve) => {
-    const d = document.createElement("dialog");
-    d.innerHTML = `<form method="dialog" class="form"><h2>${esc(title)}</h2>${text ? `<p class="muted small">${esc(text)}</p>` : ""}
-      ${input ? `<input class="inp" name="v" value="${esc(value)}" placeholder="${esc(placeholder)}" required>` : ""}
-      <div class="actions"><button value="cancel" class="btn ghost" formnovalidate>Cancel</button><button value="ok" class="btn primary">${esc(ok)}</button></div></form>`;
-    document.body.appendChild(d); d.showModal();
-    d.addEventListener("close", () => { const v = d.returnValue === "ok" ? (input ? d.querySelector("input").value.trim() : true) : null; d.remove(); resolve(v || null); });
+const isResponder = () => ["authorized_responder", "incident_coordinator", "administrator"].includes(role());
+const typing = () => document.activeElement?.matches("input,textarea,select");
+const fmtLoc = (l) => `${(+l.lat).toFixed(5)}, ${(+l.lon).toFixed(5)}`;
+function onSubmit(form, fn) {
+  form.addEventListener("submit", async (e) => { e.preventDefault(); const err = $(".ferr", form); if (err) err.textContent = "";
+    const btn = e.submitter || $("button:not([type=button])", form); if (btn) btn.disabled = true;
+    try { await fn(Object.fromEntries(new FormData(form)), e.submitter); } catch (x) { if (err) err.textContent = x.message; else flash(x.message, true); } finally { if (btn && btn.isConnected) btn.disabled = false; } });
+}
+/* two-step confirm instead of confirm(): first click arms, a second click within 4 s runs */
+function arm(btn, fn, armedText = "Click again to confirm") {
+  btn.addEventListener("click", async () => {
+    if (!btn.classList.contains("armed")) { const t = btn.textContent; btn.classList.add("armed"); btn.textContent = armedText;
+      setTimeout(() => { btn.classList.remove("armed"); btn.textContent = t; }, 4000); return; }
+    btn.disabled = true; try { await fn(); } catch (x) { flash(x.message, true); } finally { btn.disabled = false; }
   });
 }
-function menu(x, y, title, options) {
-  return new Promise((resolve) => {
-    document.querySelectorAll(".ctxmenu").forEach((m) => m.remove());
-    const m = document.createElement("div"); m.className = "card ctxmenu";
-    m.style.cssText = `position:fixed;left:${Math.min(x, innerWidth - 220)}px;top:${Math.min(y, innerHeight - 220)}px;z-index:70;padding:10px;width:210px`;
-    m.innerHTML = `<div class="small muted" style="margin:0 4px 8px">${esc(title)}</div>` + options.map(([v, l, c]) => `<button class="btn sm ghost" style="width:100%;justify-content:flex-start;margin-bottom:4px" data-v="${v}"><span class="dot" style="background:${c}"></span>${esc(l)}</button>`).join("");
-    document.body.appendChild(m);
-    const close = (v) => { m.remove(); document.removeEventListener("mousedown", outside, true); resolve(v); };
-    const outside = (e) => { if (!m.contains(e.target)) close(null); };
-    setTimeout(() => document.addEventListener("mousedown", outside, true));
-    m.querySelectorAll("[data-v]").forEach((b) => b.addEventListener("click", () => close(b.dataset.v)));
-  });
+function locate(cb, errEl) {
+  if (!navigator.geolocation) { errEl.textContent = "This browser has no location access. Click the map instead."; return; }
+  errEl.textContent = "Getting location…";
+  navigator.geolocation.getCurrentPosition((p) => { errEl.textContent = ""; cb({ lat: p.coords.latitude, lon: p.coords.longitude, src: "gps", acc: Math.round(p.coords.accuracy) }); },
+    () => { errEl.textContent = "Location unavailable (no GPS fix offline). Click the map instead."; }, { enableHighAccuracy: true, timeout: 8000 });
 }
 
-/* --------------------------------------------------------------------------------- shell */
+/* ================================================================== shell */
 async function refreshStatus() {
   try {
-    S.status = await api("/api/status");
-    const s = S.status, peers = s.connected_peers.length;
-    $("#nodeChip").innerHTML = `<span class="pill"><span class="dot ${peers ? "ok" : "warn"}"></span>${peers ? `${peers} peer link${peers > 1 ? "s" : ""}` : "No peers · saved locally"}</span>
-      ${s.partitioned ? '<span class="pill" style="color:var(--amber)">✂ partition (demo)</span>' : ""}${s.paused ? '<span class="pill" style="color:var(--amber)">paused</span>' : ""}
-      <span class="pill"><b>${esc(s.display_name)}</b><span class="muted">${esc(prettyType(s.role || "not enrolled"))}</span></span>
-      <span class="pill mono" title="state digest: equal on two nodes = identical state"><i class="dot" style="background:${digestColor(s.digest)}"></i>${esc(String(s.digest).slice(0, 8))}</span>`;
-  } catch (e) { $("#nodeChip").innerHTML = `<span class="pill"><span class="dot bad"></span>Local API unreachable</span>`; }
+    const [s, o] = await Promise.all([api("/api/status"), api("/api/overview")]);
+    S.status = s; S.overview = o;
+    const peers = s.connected_peers.length;
+    $("#groupName").textContent = s.group?.name || "offline coordination";
+    $("#nodeChip").innerHTML = `<span class="pill"><span class="dot ${peers ? "ok" : "warn"}"></span>${peers ? `${peers} device${peers > 1 ? "s" : ""} connected` : "No devices in range"}</span>
+      <span class="pill"><b>${esc(s.display_name)}</b><span class="muted">${esc(pretty(s.role || "not enrolled"))}</span></span>`;
+    $("#cntInc").textContent = o.open_incidents || "";
+    $("#cntConf").textContent = o.conflicts || "";
+    $("#cntJoin").textContent = s.pending_joins || "";
+    if (S.shownWaiting !== undefined && S.shownWaiting !== (!s.role && !s.is_admin)) render();
+  } catch (e) { $("#nodeChip").innerHTML = `<span class="pill"><span class="dot bad"></span>Local node not reachable</span>`; }
 }
-let pending = null;
-function scheduleRender() { clearTimeout(pending); pending = setTimeout(render, 350); }
+async function refreshNames() { try { const j = await api("/api/join"); S.names = Object.fromEntries(j.members.map((m) => [m.node_id, m.display_name])); } catch {} }
+let pend = null;
+function liveUpdate() { clearTimeout(pend); pend = setTimeout(async () => {
+  await refreshStatus();
+  if (S.shownWaiting) return render();
+  if (S.view === "map") return refreshMap();
+  if (!typing()) render();
+}, 300); }
 function connectWS() {
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws" + (S.token ? "?token=" + encodeURIComponent(S.token) : ""));
   ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.kind === "hello") return;
-    S.feed.unshift(Object.assign({ at: Date.now() }, d)); S.feed = S.feed.slice(0, 80); refreshStatus();
-    if (S.view === "demo") return;
-    if (!document.querySelector("dialog[open], .ctxmenu") && !document.activeElement?.matches("input,textarea,select")) scheduleRender(); };
+    if (d.kind === "join" || (d.type || "").startsWith("MEMBERSHIP")) refreshNames();
+    liveUpdate(); };
   ws.onclose = () => setTimeout(connectWS, 2000);
 }
 function go(view, detail = null) {
-  document.querySelectorAll(".sidenav button").forEach((x) => x.classList.toggle("active", x.dataset.view === view));
+  $$(".sidenav button").forEach((x) => x.classList.toggle("active", x.dataset.view === view));
   S.view = view; S.detail = detail; render(); $("#main").focus({ preventScroll: true });
 }
-document.querySelectorAll(".sidenav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view)));
+$$(".sidenav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view)));
 async function render() {
-  if (S.view !== "demo") DEMO.stop();
-  try { await VIEWS[S.view]($("#main")); } catch (e) { $("#main").innerHTML = `<div class="errbox">Failed to load ${esc(S.view)}: ${esc(e.message)}</div>`; }
+  const main = $("#main");
+  S.shownWaiting = !!(S.status && !S.status.role && !S.status.is_admin);
+  document.body.classList.toggle("waiting", S.shownWaiting);
+  if (S.shownWaiting) return renderWaiting(main);
+  main.classList.toggle("full", S.view === "map");
+  try { await VIEWS[S.view](main); } catch (e) { main.classList.remove("full"); main.innerHTML = `<div class="note err">Could not load ${esc(S.view)}: ${esc(e.message)}</div>`; }
 }
 function head(title, sub, right = "") { return `<div class="pagehead"><div><h1>${title}</h1><div class="muted">${sub}</div></div><div class="sp"></div>${right}</div>`; }
+function renderWaiting(main) {
+  main.classList.remove("full");
+  const s = S.status, rejected = s.join_state === "rejected";
+  main.innerHTML = `<div class="waiting card">${rejected ? "" : '<div class="spinner"></div>'}
+    <h1>${rejected ? "Join request declined" : "Waiting for approval"}</h1>
+    <p class="muted">${rejected ? "The administrator declined this device." : s.connected_peers.length ? "Connected to the group administrator. Ask them to approve this device on their Devices screen." : "Looking for the group administrator's device on this network…"}</p>
+    <h3 style="margin-top:22px">This device's fingerprint</h3><div class="fp">${esc(s.fingerprint)}</div>
+    <p class="small muted" style="margin-top:8px">The administrator should see the same fingerprint before approving.</p></div>`;
+}
 
-/* --------------------------------------------------------------------------------- views */
 const VIEWS = {};
 
-/* ====================================================================== LIVE DEMO */
-const STEPS = [
-  ["Report from the field", "Volunteer <b>B</b> reports a family on a rooftop. It relays B→A and B→C→D with no internet."],
-  ["Independent observation", "Responder <b>C</b> sees people on a roof nearby. The engine flags a likely duplicate."],
-  ["Corroborate", "Coordinator <b>A</b> links the two reports. Confidence rises on every node."],
-  ["Recommend & approve", "<b>A</b> runs min-cost-flow allocation locally and approves a boat (human in the loop)."],
-  ["Network splits", "Links break into {A,B} | {C,D}. Both halves keep working, and both commit the <b>same boat</b>."],
-  ["Heal & converge", "Links come back. All 4 nodes reach an identical state, and the double booking surfaces as a conflict."],
-  ["Human resolution", "Coordinator <b>D</b> cancels its assignment. The fix propagates and the conflict clears everywhere."],
-];
-const DEMO = {
-  timer: null, sockets: [], st: {}, ids: {}, labelOf: {}, ctx: {}, state: STEPS.map(() => ""), out: STEPS.map(() => []), kpi: {}, running: false, flash: {},
-  url(k) { return S.cluster.find((n) => n.label === k).url; },
-  get(k, p) { return api(p, {}, this.url(k)); },
-  post(k, p, b) { return post(p, b, this.url(k)); },
-  async wait(pred, timeout = 25000) { const t0 = performance.now(); while (performance.now() - t0 < timeout) { try { if (await pred()) return performance.now() - t0; } catch {} await sleep(60); } throw new Error("timed out"); },
-  start() {
-    if (this.timer) return;
-    const tick = async () => {
-      await Promise.all(S.cluster.map(async (n) => { try { this.st[n.label] = await this.get(n.label, "/api/overview"); this.ids[n.label] = this.st[n.label].status.node_id; this.labelOf[this.ids[n.label]] = n.label; } catch { this.st[n.label] = null; } }));
-      this.drawTopo();
-    };
-    tick(); this.timer = setInterval(tick, 900);
-    this.sockets = S.cluster.map((n) => { const ws = new WebSocket(n.url.replace("http", "ws") + "/ws"); ws.onmessage = (m) => this.onEvent(n.label, JSON.parse(m.data)); return ws; });
-  },
-  stop() { clearInterval(this.timer); this.timer = null; this.sockets.forEach((w) => { w.onclose = null; w.close(); }); this.sockets = []; },
-  onEvent(at, d) {
-    if (d.kind !== "event") return;
-    const from = this.labelOf[d.origin] || short(d.origin), via = d.source === "local" ? null : (this.labelOf[d.source] || short(d.source));
-    this.feed = [{ t: new Date(), at, from, via, type: d.type, hops: d.hops }, ...(this.feed || [])].slice(0, 60);
-    this.flash[at] = Date.now(); this.drawFeed(); this.drawTopo();
-  },
-  drawTopo() {
-    const el = $("#topo"); if (!el) return;
-    const L = S.cluster.map((n) => n.label);
-    const digests = L.map((k) => this.st[k]?.status.digest).filter(Boolean);
-    const same = digests.length === L.length && new Set(digests).size === 1;
-    const sp = $("#syncpill");
-    if (sp) { sp.className = "syncpill " + (same ? "ok" : "div");
-      sp.innerHTML = `<div class="ico">${same ? "✓" : "≠"}</div><div><div class="big">${same ? "All devices in sync" : `${new Set(digests).size} different states`}</div><div class="small muted">${same ? `identical state digest <span class="mono">${esc(digests[0].slice(0, 12))}</span>` : "devices diverged · will reconcile when links return"}</div></div>`; }
-    el.innerHTML = L.map((k, i) => {
-      const o = this.st[k], c = NODECOL[k] || "#2ee6c5"; let link = "";
-      if (i < L.length - 1) { const nx = L[i + 1], up = o && this.ids[nx] && o.status.connected_peers.includes(this.ids[nx]);
-        link = `<div class="link ${up ? "" : "down"}">${up ? '<span class="ok">⇄</span>' : '<span class="cut">✂</span>'}</div>`; }
-      const fl = Date.now() - (this.flash[k] || 0) < 900;
-      const card = !o ? `<div class="device down"><div class="hd"><div class="av" style="background:${c}">${k}</div><div><div class="nm">Node ${k}</div><div class="rl">unreachable</div></div></div></div>`
-        : `<div class="device ${fl ? "flash" : ""}"><a class="open" href="${esc(this.url(k))}" target="_blank" rel="noopener" title="open this device's dashboard">open ↗</a>
-          <div class="hd"><div class="av" style="background:${c}">${k}</div><div style="min-width:0"><div class="nm">${esc(o.status.display_name.replace(/^[A-D] - /, ""))}</div><div class="rl">${esc(prettyType(o.status.role))}</div></div></div>
-          <div class="nums"><div><b>${o.events.applied || 0}</b><span>events</span></div><div><b>${o.open_incidents}</b><span>incidents</span></div><div><b style="color:${o.conflicts ? "var(--red)" : "inherit"}">${o.conflicts}</b><span>conflicts</span></div></div>
-          <div class="digest"><i style="background:${digestColor(o.status.digest)}"></i>${esc(o.status.digest.slice(0, 12))}<span class="sp" style="flex:1"></span><span class="muted">${o.status.connected_peers.length} link${o.status.connected_peers.length === 1 ? "" : "s"}</span></div></div>`;
-      return card + link; }).join("");
-  },
-  drawFeed() {
-    const el = $("#dfeed"); if (!el) return;
-    el.innerHTML = (this.feed || []).map((f, i) => `<div class="${i === 0 ? "fresh" : ""}"><span class="t">${f.t.toLocaleTimeString()}</span><span><b style="color:${NODECOL[f.at]}">${f.at}</b> ${f.via ? `received <b>${esc(prettyType(f.type))}</b> from ${esc(f.from)} via ${esc(f.via)} · ${f.hops} hop${f.hops === 1 ? "" : "s"}` : `signed <b>${esc(prettyType(f.type))}</b>`}</span></div>`).join("")
-      || '<div class="empty">Waiting for events from the 4 devices…</div>';
-  },
-  drawSteps() {
-    const el = $("#steps"); if (!el) return;
-    el.innerHTML = STEPS.map(([t, d], i) => { const s = this.state[i], ready = i === 0 || this.state[i - 1] === "done";
-      return `<li class="${s}"><div class="n">${s === "done" ? "✓" : s === "fail" ? "!" : i + 1}</div><div><div class="tt">${t}</div><div class="ds">${d}</div>${this.out[i].length ? `<div class="res">${this.out[i].join("")}</div>` : ""}</div>
-        <div><button class="btn sm ${ready && s !== "done" ? "primary" : ""}" data-step="${i}" ${!ready || this.running ? "disabled" : ""}>${s === "done" ? "Re-run" : "Run"}</button></div></li>`; }).join("");
-    el.querySelectorAll("[data-step]").forEach((b) => b.addEventListener("click", () => this.run(+b.dataset.step)));
-    const k = this.kpi, kp = $("#kpi");
-    if (kp) kp.innerHTML = [["relay", "ms to reach 2-hop device"], ["conf", "confidence after corroboration"], ["solver", "ms allocation solve"], ["conv", "s to converge after heal"], ["resolve", "ms conflict cleared everywhere"]]
-      .map(([key, l]) => `<div><b>${k[key] ?? "—"}</b><span>${l}</span></div>`).join("");
-    const ra = $("#runAll"); if (ra) ra.disabled = this.running;
-  },
-  log(i, html) { this.out[i].push(`<div>${html}</div>`); this.drawSteps(); },
-  async run(i, chained = false) {
-    if (this.running && !chained) return;
-    this.running = true; this.state[i] = "run"; this.out[i] = []; this.drawSteps();
-    try { await this.steps[i].call(this, i); this.state[i] = "done"; }
-    catch (e) { this.state[i] = "fail"; this.log(i, `<span class="w">✗ ${esc(e.message)}</span>`); if (chained) throw e; }
-    finally { if (!chained) this.running = false; this.drawSteps(); }
-  },
-  async runAll() {
-    if (this.running) return; this.running = true;
-    try { for (let i = 0; i < STEPS.length; i++) { await this.run(i, true); await sleep(1300); } toast("Story complete: every step verified live"); }
-    catch { toast("Story stopped: see the failed step", true); }
-    finally { this.running = false; this.drawSteps(); }
-  },
-  steps: [
-    async function (i) {
-      const r = await this.post("B", "/api/reports", { category: "stranded_people", title: "Family stranded on rooftop (SYNTHETIC)", description: "Two adults, three children waving from roof",
-        lat: 12.97762, lon: 80.22266, accuracy_m: 15, location_source: "gps", severity: 5, people_affected: 5, needs: [{ resource_type: "boat", units: 1 }, { resource_type: "first_aid_kit", units: 2 }] });
-      const iid = this.ctx.iid = r.event_id;
-      this.log(i, `B signed report <span class="mono">${short(iid)}</span>`);
-      const tD = await this.wait(async () => iid in (await this.get("D", "/api/state")).incidents);
-      const ev = await this.get("D", "/api/events/" + iid);
-      await this.wait(async () => iid in (await this.get("A", "/api/state")).incidents);
-      this.kpi.relay = Math.round(tD);
-      this.log(i, `reached <b>D</b> in <b>${Math.round(tD)} ms</b> via ${ev.relay.hops} hops (B→C→D) · reached A ✓`);
-    },
-    async function (i) {
-      const r = await this.post("C", "/api/observations", { category: "stranded_people", description: "People on roof near canal, water at first floor", lat: 12.97781, lon: 80.22281, accuracy_m: 25, reported_urgency: 5 });
-      const obs = this.ctx.obs = r.event_id;
-      await this.wait(async () => obs in (await this.get("A", "/api/state")).observations);
-      let m; await this.wait(async () => { m = (await this.get("A", "/api/duplicates")).find((d) => [d.a, d.b].includes(obs) && [d.a, d.b].includes(this.ctx.iid)); return m; });
-      this.log(i, `A's engine suggests a duplicate · score <b>${m.score}</b>`);
-      this.log(i, `<span class="muted">${m.explanation.map(esc).join(" · ")}</span>`);
-    },
-    async function (i) {
-      await this.post("A", "/api/links", { source_id: this.ctx.obs, target_id: this.ctx.iid, relation: "DUPLICATE_OF", rationale: "same rooftop, confirmed by coordinator" });
-      let a; await this.wait(async () => { a = (await this.get("D", "/api/incidents/" + this.ctx.iid)).assessment; return a.independent_sources >= 2; });
-      this.kpi.conf = Math.round(a.confidence * 100) + "%";
-      this.log(i, `on D: <b>${esc(LABELS[a.label]?.[0] || a.label)}</b> · confidence <b>${Math.round(a.confidence * 100)}%</b> from ${a.independent_sources} independent sources`);
-    },
-    async function (i) {
-      const rec = await this.get("A", "/api/recommendations?algorithm=mincost");
-      const boat = rec.recommendations.find((x) => x.incident_id === this.ctx.iid && x.resource_type === "boat");
-      if (!boat) throw new Error("no feasible boat (restart the demo with --reset for a clean run)");
-      this.kpi.solver = rec.compute_ms.toFixed(1);
-      this.log(i, `${esc(rec.solver)} solved in <b>${rec.compute_ms.toFixed(1)} ms</b>: <b>${esc(boat.resource_name)}</b>, ETA ~${boat.eta_min} min`);
-      boat.warnings.slice(0, 1).forEach((w) => this.log(i, `<span class="w">⚠ ${esc(w)}</span>`));
-      await this.post("A", "/api/assignments/approve", { incident_id: this.ctx.iid, resource_id: boat.resource_id, units: 1, assignment_id: "asg-roof-" + Date.now().toString(36), note: "approved in live demo" });
-      this.log(i, `coordinator A approved (signed, simulated dispatch) ✓`);
-    },
-    async function (i) {
-      const left = ["A", "B"], right = ["C", "D"];
-      for (const k of [...left, ...right]) await this.post(k, "/api/demo/partition", { isolate: (left.includes(k) ? right : left).map((o) => this.ids[o]) });
-      await this.wait(async () => { const s = await this.get("B", "/api/status"); return !s.connected_peers.includes(this.ids.C); });
-      this.log(i, `links B⇄C cut · <b>{A,B} | {C,D}</b>`);
-      const r1 = await this.post("C", "/api/reports", { category: "stranded_people", title: "Residents trapped in school (SYNTHETIC)", lat: 12.98521, lon: 80.22271, severity: 5, people_affected: 12, needs: [{ resource_type: "boat", units: 1 }] });
-      const r2 = await this.post("A", "/api/reports", { category: "stranded_people", title: "Elderly couple cut off by water (SYNTHETIC)", lat: 12.98756, lon: 80.22501, severity: 4, people_affected: 2, needs: [{ resource_type: "boat", units: 1 }] });
-      this.ctx.right = r1.event_id; this.ctx.left = r2.event_id;
-      await this.wait(async () => r1.event_id in (await this.get("D", "/api/state")).incidents);
-      const rec = await this.get("D", "/api/recommendations?algorithm=mincost");
-      const pick = rec.recommendations.find((x) => x.incident_id === r1.event_id && x.resource_type === "boat");
-      if (!pick) throw new Error("no boat left to contend for (restart the demo with --reset)");
-      const t = Date.now().toString(36); this.ctx.rightAsg = "asg-right-" + t;
-      await this.post("A", "/api/assignments/approve", { incident_id: r2.event_id, resource_id: pick.resource_id, units: 1, assignment_id: "asg-left-" + t, note: "partition left" });
-      await this.post("D", "/api/assignments/approve", { incident_id: r1.event_id, resource_id: pick.resource_id, units: 1, assignment_id: this.ctx.rightAsg, note: "partition right" });
-      this.log(i, `A and D both assigned <b>${esc(pick.resource_name)}</b> without seeing each other`);
-      const dA = (await this.get("A", "/api/status")).digest, dD = (await this.get("D", "/api/status")).digest;
-      this.log(i, `states diverge: A <span class="mono" style="color:${digestColor(dA)}">${dA.slice(0, 8)}</span> ≠ D <span class="mono" style="color:${digestColor(dD)}">${dD.slice(0, 8)}</span>`);
-    },
-    async function (i) {
-      const t0 = performance.now();
-      await Promise.all(S.cluster.map((n) => this.post(n.label, "/api/demo/partition", { isolate: [] })));
-      await this.wait(async () => { const ds = await Promise.all(S.cluster.map((n) => this.get(n.label, "/api/status"))); return new Set(ds.map((d) => d.digest)).size === 1; }, 60000);
-      const s = (performance.now() - t0) / 1000; this.kpi.conv = s.toFixed(2);
-      this.log(i, `all 4 devices identical after <b>${s.toFixed(2)} s</b>`);
-      const conf = await this.get("B", "/api/conflicts");
-      conf.forEach((c) => this.log(i, `<span class="w">⚠ conflict surfaced: ${esc(prettyType(c.kind))} · ${esc(c.title)}</span>`));
-    },
-    async function (i) {
-      if (!this.ctx.rightAsg) throw new Error("run step 5 first");
-      await this.post("D", `/api/assignments/${encodeURIComponent(this.ctx.rightAsg)}/cancel`, { reason: "boat already committed by Control Room" });
-      const t = await this.wait(async () => (await Promise.all(S.cluster.map((n) => this.get(n.label, "/api/conflicts")))).every((c) => !c.length));
-      this.kpi.resolve = Math.round(t);
-      this.log(i, `D cancelled · conflict cleared on all devices in <b>${Math.round(t)} ms</b>`);
-      const rec = await this.get("D", "/api/recommendations?algorithm=mincost");
-      const alt = rec.recommendations.find((x) => x.incident_id === this.ctx.right);
-      this.log(i, alt ? `new recommendation for the school: <b>${esc(alt.resource_name)}</b> (ETA ~${alt.eta_min} min)` : `<span class="w">no other boat feasible: listed as unmet demand for a human decision</span>`);
-    },
-  ],
-};
-VIEWS.demo = async (el) => {
-  el.innerHTML = `<div class="hero"><div><div class="chips" style="margin-bottom:8px"><span class="badge b-teal">● LIVE</span><span class="badge b-muted">4 real nodes · TCP mesh · no internet</span></div>
-      <h1>Operation Chennai Flood</h1><div class="sub">Four devices in a chain <b>A — B — C — D</b>. A and D are never directly connected: every message hops.</div></div>
-      <div class="syncpill" id="syncpill"></div></div>
-    <div class="topology" id="topo"></div>
-    <div class="story">
-      <div class="card"><div class="pagehead" style="margin-bottom:6px"><div><h2 style="margin:0">Demo story</h2><div class="small muted">Each step calls the devices' real APIs and verifies the result</div></div><div class="sp"></div>
-        <button class="btn primary" id="runAll">▶ Run full story</button></div>
-        <ol class="steps" id="steps"></ol>
-        <div class="kpi" id="kpi"></div>
-        <p class="hint">Measured live on this machine over localhost TCP (not radio range). For a clean re-run restart with <span class="mono">nexus demo --reset --seed-scenario</span>.</p></div>
-      <div class="card"><h3>Live mesh traffic · all devices</h3><div class="feed" id="dfeed" style="max-height:640px"></div></div>
-    </div>`;
-  $("#runAll").addEventListener("click", () => DEMO.runAll());
-  DEMO.drawSteps(); DEMO.drawFeed(); DEMO.drawTopo(); DEMO.start();
-};
-
-/* ====================================================================== OVERVIEW */
-VIEWS.overview = async (el) => {
-  const [o, inc, conf, bench, recent] = await Promise.all([api("/api/overview"), api("/api/incidents"), api("/api/conflicts"), api("/api/benchmarks"), api("/api/events?limit=14")]);
-  const stat = (v, l, cls = "") => `<div class="card stat ${cls}"><div class="v">${v}</div><div class="l">${l}</div></div>`;
-  const sevTotal = Object.values(o.severity).reduce((a, b) => a + b, 0) || 1;
-  const local = o.delivery.local_only || 0;
-  el.innerHTML = head("Overview", `Live state of this device · ${o.events.applied || 0} signed events · digest <span class="mono">${esc(o.status.digest.slice(0, 12))}</span>`) + `
-    <div class="grid stats4">
-      ${stat(o.open_incidents, "Open incidents", o.open_incidents ? "warn" : "")}
-      ${stat(o.unassigned, "Awaiting a resource", o.unassigned ? "bad" : "ok")}
-      ${stat(`${o.resources_available}<span class="muted" style="font-size:18px">/${o.resources_total}</span>`, "Resources available")}
-      ${stat(o.connected_peers, `Peer links · ${o.known_peers} known`, o.connected_peers ? "ok" : "warn")}
-      ${stat(o.conflicts, "Conflicts to resolve", o.conflicts ? "bad" : "ok")}
-      ${stat(local, "My reports not delivered", local ? "warn" : "ok")}
-      ${stat(o.alerts, "Security alerts", o.alerts ? "bad" : "ok")}
-      ${stat(o.stale_resources, "Stale resource reports", o.stale_resources ? "warn" : "")}
-    </div>
-    <div class="grid" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);margin-top:16px">
-      <div class="card flush"><h3>Priority incidents</h3><table><tbody>${inc.filter((i) => i.status.value !== "resolved").slice(0, 7).map((i) => `<tr class="click" data-inc="${i.id}"><td style="padding-left:20px;width:110px">${sev(i.severity.value)}</td><td><b>${esc(i.title)}</b><div class="small muted">${esc(prettyType(i.category))} · ${age(i.created_at)}</div></td><td>${label(i.assessment?.label)}</td><td style="padding-right:20px">${confBar(i.assessment?.confidence)}</td></tr>`).join("") || '<tr><td class="empty">No incidents yet. Use “Report incident”.</td></tr>'}</tbody></table></div>
-      <div class="card"><h3>Severity mix</h3>${[5, 4, 3, 2, 1].map((s) => `<div style="display:grid;grid-template-columns:96px 1fr 24px;gap:10px;align-items:center;margin:9px 0">${sev(s)}<div class="bar ${s >= 5 ? "red" : s >= 3 ? "amber" : ""}"><i style="width:${(o.severity[s] / sevTotal) * 100}%"></i></div><b style="text-align:right">${o.severity[s]}</b></div>`).join("")}
-        <h3 style="margin-top:20px">Verification</h3><div class="chips">${Object.entries(o.verification).map(([k, v]) => `${label(k)}<b style="margin-right:8px">${v}</b>`).join("") || '<span class="muted">no incidents</span>'}</div>
-        <h3 style="margin-top:20px">Conflicts</h3>${conf.length ? conf.map((c) => `<div class="errbox">⚠ <b>${esc(prettyType(c.kind))}</b> · ${esc(c.title)}</div>`).join("") : '<div class="okbox">No open conflicts.</div>'}</div>
-    </div>
-    <div class="grid g2" style="margin-top:16px">
-      <div class="card"><h3>Live activity on this device</h3><div class="feed">${S.feed.length ? feedHtml() : recent.map((e) => `<div><span class="t">L${e.lamport}</span><span><b>${esc(prettyType(e.type))}</b> <span class="mono muted">${short(e.event_id)}</span> · ${e.hops ? `${e.hops} hop(s)` : "signed here"}</span></div>`).join("") || feedHtml()}</div></div>
-      <div class="card"><h3>Why NEXUS</h3>${comparisonHtml(bench)}</div>
-    </div>`;
-  el.querySelectorAll("[data-inc]").forEach((r) => r.addEventListener("click", () => openIncident(r.dataset.inc)));
-};
-function feedHtml() { return S.feed.length ? S.feed.slice(0, 30).map((f) => `<div><span class="t">${new Date(f.at).toLocaleTimeString()}</span><span>${f.kind === "event" ? `<b>${esc(prettyType(f.type))}</b> from <span class="mono">${short(f.origin)}</span> ${f.source === "local" ? "· signed here" : `via <span class="mono">${short(f.source)}</span> · ${f.hops ?? "?"} hop(s)`}` : `peer <span class="mono">${short(f.peer)}</span> ${esc(f.state)}`}</span></div>`).join("") : '<div class="empty">Waiting for events (live WebSocket)…</div>'; }
-function comparisonHtml() {
-  const rows = [["Works with no internet / cellular", "✗", "✓"], ["No central server to fail", "✗", "✓"], ["Multi-hop store-and-forward", "✗", "✓"],
-    ["Duplicates linked, originals kept", "manual", "✓ explainable"], ["Confidence from independent sources", "manual", "✓"],
-    ["Resource recommendations", "central", "✓ on-device"], ["Split-brain double booking detected", "n/a", "✓ on reconnect"]];
-  return `<table class="cmp"><thead><tr><th>Capability</th><th>Centralised</th><th>NEXUS</th></tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-}
-
-/* ====================================================================== MAP */
-function projector(graph, w, h, pad = 40) {
-  const pts = Object.values(graph.nodes); const lats = pts.map((p) => p[0]), lons = pts.map((p) => p[1]);
-  const [a, b, c, d] = [Math.min(...lats) - 0.0008, Math.max(...lats) + 0.0008, Math.min(...lons) - 0.0008, Math.max(...lons) + 0.0008];
+/* ================================================================== MAP (home) */
+const W = 1000, H = 700;
+function projector(nodes) {
+  const pts = Object.values(nodes); const lats = pts.map((p) => p[0]), lons = pts.map((p) => p[1]);
+  const [a, b, c, d] = [Math.min(...lats), Math.max(...lats), Math.min(...lons), Math.max(...lons)];
   const cosl = Math.cos(((a + b) / 2) * Math.PI / 180);
-  const kx = (w - 2 * pad) / ((d - c) * cosl), ky = (h - 2 * pad) / (b - a), k = Math.min(kx, ky);
-  const ox = (w - (d - c) * cosl * k) / 2, oy = (h - (b - a) * k) / 2;
-  return { x: (lon) => ox + (lon - c) * cosl * k, y: (lat) => h - (oy + (lat - a) * k), inv: (x, y) => [a + (h - y - oy) / k, c + (x - ox) / (cosl * k)], k };
+  const k = Math.min((W - 40) / ((d - c) * cosl), (H - 40) / (b - a));
+  const ox = (W - (d - c) * cosl * k) / 2, oy = (H - (b - a) * k) / 2;
+  return { x: (lon) => ox + (lon - c) * cosl * k, y: (lat) => H - (oy + (lat - a) * k), inv: (x, y) => [a + (H - y - oy) / k, c + (x - ox) / (cosl * k)], mpu: 111320 / k };
 }
+const pathOf = (pts, P) => "M" + pts.map((p) => `${P.x(p[1]).toFixed(1)},${P.y(p[0]).toFixed(1)}`).join("L");
+
 VIEWS.map = async (el) => {
-  const [m, rec] = await Promise.all([api("/api/map"), api("/api/recommendations?algorithm=" + S.algo)]);
-  if (!m.graph) { el.innerHTML = head("Incident Map", "") + '<div class="warnbox">No offline map on this device. Reporting still works: enter coordinates manually.</div>'; return; }
-  const W = 1000, H = 640, P = projector(m.graph, W, H);
-  const cs = getComputedStyle(document.documentElement), roadCol = cs.getPropertyValue("--map-road").trim(), bg = cs.getPropertyValue("--map-bg").trim();
-  const segs = m.graph.segments.map((s) => { const [a, b] = [m.graph.nodes[s.a], m.graph.nodes[s.b]]; const st = ROAD[s.status];
-    const fp = !st && s.flood_prone; const col = st ? st[0] : fp ? "#8a6a2e" : roadCol; const w = (st ? st[2] : 3) + (s.class === "arterial" ? 2 : 0);
-    return `<line class="seg" data-seg="${s.id}" data-name="${esc(s.name)}" x1="${P.x(a[1])}" y1="${P.y(a[0])}" x2="${P.x(b[1])}" y2="${P.y(b[0])}" stroke="${col}" stroke-width="${w}" stroke-dasharray="${st ? st[1] : fp ? "2 5" : "0"}" stroke-linecap="round"><title>${esc(s.name)} · ${esc(s.status)}${s.flood_prone ? " (flood-prone)" : ""} · click to report</title></line>`; }).join("");
-  const routes = (rec.recommendations || []).filter((r) => r.route && r.route.found).map((r) => { const pts = r.route.nodes.map((n) => m.graph.nodes[n]).map((p) => `${P.x(p[1])},${P.y(p[0])}`).join(" ");
-    return `<polyline points="${pts}" fill="none" stroke="#a78bfa" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round"><title>Recommended (not approved): ${esc(r.resource_name)} → ${esc(r.incident_title)} · ETA ${r.eta_min} min · not verified safe</title></polyline>`; }).join("");
-  const radius = (acc) => Math.max(5, acc * P.k / 111000);
-  const incs = m.incidents.map((i) => { const x = P.x(i.location.lon), y = P.y(i.location.lat); const col = i.status === "resolved" ? "#7d8ba3" : SEVCOL[i.severity];
-    return `<g class="inc" data-inc="${i.id}" style="cursor:pointer">${i.severity >= 5 && i.status !== "resolved" ? `<circle class="ping" cx="${x}" cy="${y}" r="10" fill="none" stroke="${col}" stroke-width="2"/>` : ""}
-      <circle cx="${x}" cy="${y}" r="${radius(i.location.accuracy_m)}" fill="${col}" opacity=".12"/>
-      <circle cx="${x}" cy="${y}" r="12" fill="${col}" stroke="${bg}" stroke-width="3"/><text x="${x}" y="${y + 4.5}" text-anchor="middle" font-size="12" font-weight="800" fill="#0b0f18">${i.severity}</text>
-      ${i.label === "conflicting" ? `<text x="${x + 13}" y="${y - 9}" font-size="14" fill="#ff5a67">⚠</text>` : ""}<title>${esc(i.title)} · severity ${i.severity} · ${esc(i.label)} · ±${i.location.accuracy_m} m</title></g>`; }).join("");
-  const obs = m.observations.map((o) => `<circle cx="${P.x(o.location.lon)}" cy="${P.y(o.location.lat)}" r="4.5" fill="${o.stance === "contradicts" ? "#ff5a67" : o.source_type === "model" ? "#a78bfa" : "#e8eef8"}" stroke="${bg}" stroke-width="2"><title>${esc(o.source_type)} observation (${esc(o.stance)})</title></circle>`).join("");
-  const ICON = { boat: "⛵", medical_team: "✚", first_aid_kit: "+", vehicle: "🚙", shelter: "⌂", rescue_team: "R" };
-  const res = m.resources.map((r) => { const x = P.x(r.location.lon), y = P.y(r.location.lat);
-    return `<g><rect x="${x - 12}" y="${y - 12}" width="24" height="24" rx="7" fill="${r.available ? "#2ee6c5" : "#4a5670"}" stroke="${bg}" stroke-width="2.5"/><text x="${x}" y="${y + 4.5}" text-anchor="middle" font-size="12" font-weight="800" fill="#04201b">${ICON[r.type] || "•"}</text><title>${esc(r.name)} (${esc(r.type)}) · ${r.available ? "available" : "unavailable"}</title></g>`; }).join("");
-  const list = [...m.incidents].sort((a, b) => (a.status === "resolved") - (b.status === "resolved") || b.severity - a.severity);
-  el.innerHTML = head("Incident Map", "Click the map to report at that spot · click a road to report its status", `<span class="badge b-amber">Synthetic road grid · not real geometry</span>`) + `
-    <div class="maplayout"><div><div class="mapwrap"><svg id="mapsvg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Offline map with incidents, resources and road status">${segs}${routes}${obs}${res}${incs}</svg></div>
-      <div class="legend"><span><span class="dot" style="background:#ff5a67"></span>incident (number = severity)</span><span><span class="dot" style="background:#2ee6c5;border-radius:3px"></span>resource</span>
-        <span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#ff5a67" stroke-width="4"/></svg>blocked</span><span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#5aa9ff" stroke-width="4" stroke-dasharray="7 5"/></svg>flooded</span>
-        <span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#8a6a2e" stroke-width="3" stroke-dasharray="2 5"/></svg>flood-prone</span><span><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="#a78bfa" stroke-width="3" stroke-dasharray="2 7"/></svg>suggested route (not verified safe)</span></div></div>
-      <div class="card flush maplist"><h3>${list.length} incident${list.length === 1 ? "" : "s"}</h3><div style="margin-top:8px">${list.map((i) => `<div class="row" data-inc="${i.id}"><span class="dot" style="background:${SEVCOL[i.severity]};margin-top:7px"></span><div style="min-width:0"><div style="font-weight:600">${esc(i.title)}</div><div class="small muted">${esc(prettyType(i.category))} · sev ${i.severity}</div><div style="margin-top:4px">${label(i.label)}</div></div></div>`).join("") || '<div class="empty">No incidents. Click the map to report one.</div>'}</div></div></div>`;
+  if (!S.graph) { const m = await api("/api/map"); S.graph = m.graph; if (S.graph) S.P = projector(S.graph.nodes); }
+  const g = S.graph, P = S.P;
+  el.innerHTML = `<div class="workspace"><div class="mapcol"><div class="statstrip" id="strip"></div>
+      <div class="mapwrap" id="mapwrap">${g ? `<svg id="mapsvg" role="img" aria-label="Offline map of ${esc(g.name)}">
+        <g id="base">${(g.water || []).map((w) => { const closed = w.length > 3 && w[0][0] === w[w.length - 1][0] && w[0][1] === w[w.length - 1][1];
+            return `<path class="${closed ? "water" : "wline"}" d="${pathOf(w, P)}${closed ? "Z" : ""}"/>`; }).join("")}
+          ${g.segments.map((s) => { const d = pathOf(s.geom || [g.nodes[s.a], g.nodes[s.b]], P);
+            return `<path class="hit" data-seg="${s.id}" d="${d}"><title>${esc(s.name)}</title></path><path class="road${s.class === "arterial" ? " art" : ""}${s.flood_prone ? " fp" : ""}" id="r-${s.id}" d="${d}" stroke-width="${s.class === "arterial" ? 3.2 : 1.8}"/>`; }).join("")}</g>
+        <g id="routes"></g><g id="marks"></g></svg>
+        <div class="hint-top" id="hint"></div>
+        <div class="mapctl"><button id="zin" title="Zoom in">+</button><button id="zout" title="Zoom out">−</button><button id="zfit" title="Fit">⤢</button></div>
+        <div class="legend"><span><span class="dot" style="background:#ff5a67"></span>incident</span><span><span class="dot" style="background:#2ee6c5;border-radius:3px"></span>resource</span>
+          <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#ff5a67" stroke-width="4"/></svg>blocked</span><span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#5aa9ff" stroke-width="4"/></svg>flooded</span>
+          <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#3ddc84" stroke-width="4"/></svg>passable</span><span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#7d8ba3" stroke-width="2" stroke-dasharray="1 4"/></svg>flood-prone (near water)</span>
+          <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#a78bfa" stroke-width="3" stroke-dasharray="2 5"/></svg>suggested route</span></div>
+        <div class="attrib">${esc(g.name)} · ${esc(g.license)}</div>` : '<div class="empty">No offline map on this device. Reporting still works from the panel.</div>'}</div></div>
+    <aside class="panel"><div class="tabs"><button data-tab="list">Incidents</button><button data-tab="report">Report</button><button data-tab="resource">Resource</button></div><div class="pbody" id="pbody"></div></aside></div>`;
+  $$(".tabs button", el).forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+  if (g) initMapInteraction();
+  setTab(S.map.tab, true);
+  await refreshMap();
+};
+function setTab(tab, keep = false) {
+  S.map.tab = tab; if (!keep && tab === "list") { S.map.sel = null; S.map.road = null; }
+  $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === (["detail", "road"].includes(tab) ? "list" : tab)));
+  const picking = ["report", "resource"].includes(tab), hint = $("#hint");
+  $("#mapsvg")?.classList.toggle("picking", picking);
+  if (hint) hint.textContent = picking ? "Click the map to set the location · scroll to zoom, drag to pan" : "Click a road to set its status · open Report to place an incident · scroll to zoom, drag to pan";
+  renderPanel(); drawMarks();
+}
+function setVB(vb) { S.map.vb = vb; const svg = $("#mapsvg"); if (svg) svg.setAttribute("viewBox", vb.join(" ")); drawMarks(); }
+function initMapInteraction() {
   const svg = $("#mapsvg");
-  el.querySelectorAll("[data-inc]").forEach((g) => g.addEventListener("click", (e) => { e.stopPropagation(); openIncident(g.dataset.inc); }));
-  svg.querySelectorAll(".seg").forEach((l) => l.addEventListener("click", async (e) => { e.stopPropagation();
-    const st = await menu(e.clientX, e.clientY, `Road status · ${l.dataset.name}`, [["blocked", "Blocked", "#ff5a67"], ["flooded", "Flooded", "#5aa9ff"], ["passable", "Passable", "#3ddc84"], ["unknown", "Unknown", "#7d8ba3"]]);
-    if (!st) return;
-    try { await post("/api/roads/" + encodeURIComponent(l.dataset.seg), { status: st, note: "dashboard" }); toast(`Road marked ${st}: signed and shared`); render(); } catch (err) { toast(err.message, true); } }));
-  svg.addEventListener("click", (e) => { const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; const p = pt.matrixTransform(svg.getScreenCTM().inverse());
-    const [lat, lon] = P.inv(p.x, p.y); openReport(lat, lon); });
-};
-
-/* ====================================================================== INCIDENTS */
-function openIncident(id) { go("incidents", id); }
-VIEWS.incidents = async (el) => {
-  const [inc, dup] = await Promise.all([api("/api/incidents"), api("/api/duplicates")]);
-  const rows = inc.map((i) => `<tr class="click ${S.detail === i.id ? "pulse" : ""}" data-inc="${i.id}"><td style="padding-left:20px">${sev(i.severity.value)}${i.severity.conflicted ? ' <span class="badge b-red">⚠</span>' : ""}</td>
-    <td><b>${esc(i.title)}</b><div class="small muted">${esc(prettyType(i.category))} · ${age(i.created_at)} · ${esc(prettyType(i.reporter_role))}</div></td>
-    <td>${label(i.assessment?.label)}<div class="small muted" style="margin-top:3px">${i.assessment?.independent_sources ?? 0} independent source(s)</div></td><td>${confBar(i.assessment?.confidence)}</td>
-    <td style="padding-right:20px">${esc(prettyType(i.status.value))}${i.status.conflicted ? ' <span class="badge b-red">conflict</span>' : ""}<div class="small muted">${i.assignments.filter((a) => a.state === "approved").length} approved</div></td></tr>`).join("");
-  el.innerHTML = head("Incidents", "Evidence, corroboration and uncertainty. Corroborated is not proven, and a signature proves who wrote it, not that it is true.") + `
-    <div class="split"><div><div class="card flush" style="overflow-x:auto"><table><thead><tr><th style="padding-left:20px">Severity</th><th>Incident</th><th>Verification</th><th>Confidence</th><th>Status</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="empty">No incidents.</td></tr>'}</tbody></table></div>
-      <div class="card" style="margin-top:16px"><h3>Possible duplicates · suggestions, never auto-merged</h3>${dup.length ? dup.map((d) => `<div class="item"><div><b class="mono">${short(d.a)}</b> ↔ <b class="mono">${short(d.b)}</b> <span class="badge b-blue">score ${d.score}</span></div><div class="small muted" style="margin:4px 0 8px">${d.explanation.map(esc).join(" · ")}</div>
-        <div class="chips"><button class="btn sm primary" data-link="${d.a}|${d.b}|DUPLICATE_OF">Confirm duplicate</button><button class="btn sm" data-link="${d.a}|${d.b}|CORROBORATES">Corroborates</button></div></div>`).join("") : '<div class="empty">No candidates within the distance/time window.</div>'}</div></div>
-      <div id="incDetail" class="card" style="position:sticky;top:80px">${S.detail ? "Loading…" : '<div class="empty">Select an incident to see its evidence, timeline and provenance.</div>'}</div></div>`;
-  el.querySelectorAll("[data-inc]").forEach((r) => r.addEventListener("click", () => { S.detail = r.dataset.inc; renderIncidentDetail(); }));
-  el.querySelectorAll("[data-link]").forEach((b) => b.addEventListener("click", async () => { const [s, t, rel] = b.dataset.link.split("|");
-    try { await post("/api/links", { source_id: t, target_id: s, relation: rel, rationale: "confirmed by operator from engine suggestion" }); toast("Link signed (originals kept)"); render(); } catch (e) { toast(e.message, true); } }));
-  if (S.detail) renderIncidentDetail();
-};
-async function renderIncidentDetail() {
-  const box = $("#incDetail"); if (!box) return;
-  const d = await api("/api/incidents/" + S.detail); const i = d.incident, a = d.assessment;
-  box.innerHTML = `<h2>${esc(i.title)}</h2><div class="chips">${sev(i.severity.value)} ${label(a.label)} <span class="badge b-muted">${esc(prettyType(i.category))}</span> <span class="badge b-muted">${esc(prettyType(i.status.value))}</span></div>
-    ${i.status.conflicted || i.severity.conflicted ? '<div class="errbox">⚠ Concurrent conflicting updates. Resolve them in Coordination before acting.</div>' : ""}
-    <div style="margin:14px 0">${confBar(a.confidence)}</div>
-    <dl class="kv"><dt>Description</dt><dd>${esc(i.description) || '<span class="muted">—</span>'}</dd><dt>Location</dt><dd>${i.location.lat.toFixed(5)}, ${i.location.lon.toFixed(5)} · ±${i.location.accuracy_m} m · ${esc(i.location.source)}</dd>
-      <dt>Reported</dt><dd>${age(i.created_at)} by <span class="mono">${short(i.created_by)}</span> (${esc(prettyType(i.reporter_role))})</dd><dt>People</dt><dd>${esc(i.people_affected.value ?? "unknown")}</dd>
-      <dt>Needs</dt><dd>${(i.needs.value || []).map((n) => `${n.units} × ${esc(prettyType(n.resource_type))}`).join(", ") || "—"}</dd><dt>Linked reports</dt><dd>${a.cluster_size}</dd></dl>
-    <h3 style="margin-top:18px">Why this confidence</h3><ul class="small" style="margin:0;padding-left:18px">${a.factors.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
-    <h3 style="margin-top:18px">Observations · ${d.observations.length}</h3>${d.observations.map((o) => `<div class="item small"><span class="badge ${o.stance === "contradicts" ? "b-red" : o.source_type === "model" ? "b-violet" : "b-muted"}">${esc(o.source_type)} · ${esc(o.stance)}</span> ${esc(o.description)} <span class="muted">· ${age(o.created_at)}</span>${o.detection ? `<div class="muted">model ${esc(o.detection.model_id)} · ${esc(o.detection.detection_class)} × ${o.detection.count} · score ${(o.detection.confidence_permille / 10).toFixed(1)}%</div>` : ""}</div>`).join("") || '<p class="muted small">None.</p>'}
-    ${d.links.length ? `<h3 style="margin-top:18px">Links</h3>${d.links.map((l) => `<div class="item small">${esc(prettyType(l.relation))} <span class="mono">${short(l.source)} → ${short(l.target)}</span> ${l.active ? `<button class="btn sm ghost" data-unlink="${l.id}">Split</button>` : '<span class="badge b-muted">removed</span>'}</div>`).join("")}` : ""}
-    <h3 style="margin-top:18px">Timeline & provenance</h3><ul class="timeline">${d.timeline.map((t) => `<li><b>${esc(t.summary)}</b><div class="small muted">${age(t.at)} · ${esc(prettyType(t.role))} · ${t.hops ? `arrived via ${t.hops} hop(s)` : "created on this device"}</div></li>`).join("")}</ul>
-    <h3 style="margin-top:18px">Actions</h3><div class="chips">
-      <button class="btn sm" data-obs="supports">+ Supporting observation</button><button class="btn sm" data-obs="contradicts">Report contradiction</button></div>
-    <div class="chips" style="margin-top:8px">${["under_review", "corroborated", "disputed", "resolved", "reopened"].map((s) => `<button class="btn sm ghost" data-status="${s}">${prettyType(s)}</button>`).join("")}</div>`;
-  box.querySelectorAll("[data-status]").forEach((b) => b.addEventListener("click", async () => { try { await post(`/api/incidents/${i.id}/update`, { status: b.dataset.status, note: "dashboard" }); toast("Update signed"); render(); } catch (e) { toast(e.message, true); } }));
-  box.querySelectorAll("[data-obs]").forEach((b) => b.addEventListener("click", async () => { const txt = await ask(b.dataset.obs === "supports" ? "Supporting observation" : "Contradicting observation", { placeholder: "What did you see?", ok: "Sign & send" }); if (!txt) return;
-    try { await post("/api/observations", { incident_id: i.id, category: i.category, description: txt, lat: i.location.lat, lon: i.location.lon, accuracy_m: 50, reported_urgency: i.severity.value, stance: b.dataset.obs }); toast("Observation signed"); render(); } catch (e) { toast(e.message, true); } }));
-  box.querySelectorAll("[data-unlink]").forEach((b) => b.addEventListener("click", async () => { try { await post(`/api/links/${b.dataset.unlink}/unlink`, { reason: "manual split by operator" }); toast("Link removed"); render(); } catch (e) { toast(e.message, true); } }));
+  if (!S.map.vb) S.map.vb = [0, 0, W, H];
+  svg.setAttribute("viewBox", S.map.vb.join(" "));
+  svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  const toSvg = (cx, cy) => { const pt = svg.createSVGPoint(); pt.x = cx; pt.y = cy; return pt.matrixTransform(svg.getScreenCTM().inverse()); };
+  const zoom = (f, cx, cy) => { const [x, y, w, h] = S.map.vb; const nw = Math.min(W * 1.5, Math.max(W / 40, w * f)), r = nw / w;
+    const p = cx == null ? { x: x + w / 2, y: y + h / 2 } : toSvg(cx, cy); setVB([p.x - (p.x - x) * r, p.y - (p.y - y) * r, nw, h * r]); };
+  svg.addEventListener("wheel", (e) => { e.preventDefault(); zoom(e.deltaY > 0 ? 1.2 : 1 / 1.2, e.clientX, e.clientY); }, { passive: false });
+  $("#zin").onclick = () => zoom(1 / 1.5); $("#zout").onclick = () => zoom(1.5); $("#zfit").onclick = () => setVB([0, 0, W, H]);
+  let drag = null;
+  svg.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, vb: [...S.map.vb], moved: false, target: e.target, ctm: svg.getScreenCTM() }; try { svg.setPointerCapture(e.pointerId); } catch {} });
+  svg.addEventListener("pointermove", (e) => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 5) return; drag.moved = true; svg.classList.add("dragging");
+    const s = 1 / drag.ctm.a; S.map.vb = [drag.vb[0] - dx * s, drag.vb[1] - dy * s, drag.vb[2], drag.vb[3]]; svg.setAttribute("viewBox", S.map.vb.join(" ")); });
+  svg.addEventListener("pointerup", (e) => { svg.classList.remove("dragging"); const d = drag; drag = null; if (!d || d.moved) return;
+    const picking = ["report", "resource"].includes(S.map.tab);
+    const t = d.target.closest(picking ? "[data-inc]" : "[data-inc],[data-res],[data-seg]");
+    if (t?.dataset.inc) { S.map.sel = t.dataset.inc; return setTab("detail", true); }
+    if (t?.dataset.seg) { S.map.road = t.dataset.seg; return setTab("road", true); }
+    const p = toSvg(e.clientX, e.clientY), [lat, lon] = S.P.inv(p.x, p.y);
+    S.map.loc = { lat, lon, src: "manual", acc: Math.max(15, Math.round(S.map.vb[2] / W * 60)) };
+    setTab(S.map.tab === "resource" ? "resource" : "report", true); });
+}
+let MAPDATA = null, RECS = null;
+async function refreshMap() {
+  const [m, rec] = await Promise.all([api("/api/map?graph=false"), isResponder() ? api("/api/recommendations?algorithm=mincost").catch(() => null) : null]);
+  MAPDATA = m; RECS = rec;
+  const o = S.overview, strip = $("#strip");
+  if (strip && o) strip.innerHTML = [[o.open_incidents, "open incidents", o.open_incidents ? "warn" : ""], [o.unassigned, "awaiting a resource", o.unassigned ? "bad" : "ok"],
+    [`${o.resources_available}/${o.resources_total}`, "resources available", ""], [o.conflicts, "conflicts", o.conflicts ? "bad" : "ok"],
+    [o.connected_peers, "devices connected", o.connected_peers ? "ok" : "warn"]].map(([v, l, c]) => `<div class="${c}"><b>${v}</b><span>${l}</span></div>`).join("");
+  $$("#base .road.st").forEach((r) => { r.classList.remove("st"); r.style.stroke = ""; r.style.strokeDasharray = ""; });
+  Object.entries(m.roads || {}).forEach(([sid, st]) => { const r = document.getElementById("r-" + sid); if (r && ROADST[st]) { r.classList.add("st"); r.style.stroke = ROADST[st]; r.style.strokeDasharray = st === "flooded" ? "6 4" : "none"; } });
+  const rt = $("#routes");
+  if (rt && S.graph) { const segs = new Map(S.graph.segments.map((s) => [s.id, s]));
+    rt.innerHTML = (rec?.recommendations || []).filter((r) => r.route?.found).flatMap((r) => r.route.segments.map((id) => segs.get(id)).filter(Boolean)
+      .map((s) => `<path class="route" d="${pathOf(s.geom || [S.graph.nodes[s.a], S.graph.nodes[s.b]], S.P)}"/>`)).join(""); }
+  drawMarks();
+  if (["list", "detail", "road"].includes(S.map.tab) && !($("#pbody")?.contains(document.activeElement) && typing())) renderPanel();
+}
+function drawMarks() {
+  const mk = $("#marks"); if (!mk || !MAPDATA || !S.P) return;
+  const P = S.P, k = Math.max((S.map.vb ? S.map.vb[2] : W) / W, 0.12), r = 11 * k, sw = 2.5 * k;
+  const ICON = { boat: "⛵", medical_team: "✚", first_aid_kit: "+", vehicle: "▣", shelter: "⌂", rescue_team: "R", food_water: "◍", generator: "⚡", comm_equipment: "◉" };
+  const res = MAPDATA.resources.map((x) => { const cx = P.x(x.location.lon), cy = P.y(x.location.lat);
+    return `<g class="marker" data-res="${esc(x.id)}"><rect x="${cx - r}" y="${cy - r}" width="${2 * r}" height="${2 * r}" rx="${r * .55}" fill="${x.available ? "#2ee6c5" : "#5b6780"}" stroke="#0b1220" stroke-width="${sw}"/>
+      <text x="${cx}" y="${cy + r * .38}" text-anchor="middle" font-size="${r * 1.05}" font-weight="800" fill="#04201b">${ICON[x.type] || "•"}</text><title>${esc(x.name)} · ${esc(pretty(x.type))} · ${x.available ? "available" : "unavailable"}</title></g>`; }).join("");
+  const inc = MAPDATA.incidents.filter((i) => i.status !== "resolved").map((i) => { const cx = P.x(i.location.lon), cy = P.y(i.location.lat), c = SEVCOL[i.severity], sel = S.map.sel === i.id && S.map.tab === "detail";
+    const acc = Math.max(r, (i.location.accuracy_m || 0) / P.mpu);
+    return `<g class="marker" data-inc="${i.id}"><circle cx="${cx}" cy="${cy}" r="${acc}" fill="${c}" opacity=".13"/>${sel ? `<circle cx="${cx}" cy="${cy}" r="${r * 1.7}" fill="none" stroke="${c}" stroke-width="${sw}"/>` : ""}
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="${c}" stroke="#0b1220" stroke-width="${sw}"/><text x="${cx}" y="${cy + r * .4}" text-anchor="middle" font-size="${r * 1.1}" font-weight="800" fill="#0b1220">${i.severity}</text>
+      <title>${esc(i.title)} · ${esc(SEV[i.severity])} · ${esc(LABELS[i.label]?.[0] || "")}</title></g>`; }).join("");
+  const l = S.map.loc && ["report", "resource"].includes(S.map.tab) ? (() => { const cx = P.x(S.map.loc.lon), cy = P.y(S.map.loc.lat);
+    return `<g style="pointer-events:none"><circle cx="${cx}" cy="${cy}" r="${r * 1.6}" fill="none" stroke="#2ee6c5" stroke-width="${sw}" stroke-dasharray="${r * .5} ${r * .35}"/><circle cx="${cx}" cy="${cy}" r="${r * .45}" fill="#2ee6c5"/></g>`; })() : "";
+  mk.innerHTML = res + inc + l;
+  $$("#base .road.sel").forEach((x) => x.classList.remove("sel"));
+  if (S.map.tab === "road" && S.map.road) document.getElementById("r-" + S.map.road)?.classList.add("sel");
+}
+function renderPanel() {
+  const pb = $("#pbody"); if (!pb) return;
+  const t = S.map.tab;
+  if (t === "report") return panelReport(pb);
+  if (t === "resource") return panelResource(pb);
+  if (t === "road") return panelRoad(pb);
+  if (t === "detail" && S.map.sel) return renderIncidentDetail(pb, S.map.sel, true);
+  panelList(pb);
+}
+function panelList(pb) {
+  if (!MAPDATA) { pb.innerHTML = '<div class="empty">Loading…</div>'; return; }
+  const list = [...MAPDATA.incidents].sort((a, b) => (a.status === "resolved") - (b.status === "resolved") || b.severity - a.severity);
+  pb.innerHTML = list.length ? list.map((i) => `<div class="irow" data-inc="${i.id}"><span class="dot" style="background:${i.status === "resolved" ? "#5b6780" : SEVCOL[i.severity]};margin-top:7px"></span>
+      <div style="min-width:0;flex:1"><div style="font-weight:600">${esc(i.title)}</div><div class="small muted">${esc(pretty(i.category))} · ${esc(SEV[i.severity])}${i.status === "resolved" ? " · resolved" : ""}</div><div style="margin-top:5px">${label(i.label)}</div></div></div>`).join("")
+    : `<div class="empty"><b style="color:var(--text)">No incidents reported yet</b><br><br>Click the map where something is happening, or open <b>Report</b>.<br>Reports from every connected device appear here live.</div>`;
+  $$("[data-inc]", pb).forEach((r) => r.addEventListener("click", () => { S.map.sel = r.dataset.inc; setTab("detail", true); }));
+}
+function locBox(loc) {
+  return `<div class="locbox ${loc ? "set" : ""}">${loc ? `<span>📍</span><span style="flex:1">${fmtLoc(loc)} · ±${loc.acc} m · ${loc.src === "gps" ? "GPS" : "picked on map"}</span>` : '<span style="flex:1">Click the map to set the location</span>'}
+    <button type="button" class="btn sm ghost" id="gps">Use my location</button></div>`;
+}
+function panelReport(pb) {
+  const loc = S.map.loc, prev = $("#repForm", pb) ? Object.fromEntries(new FormData($("#repForm", pb))) : null;
+  pb.innerHTML = `<form class="form" id="repForm" autocomplete="off"><div><h2 style="margin:0">Report an incident</h2><div class="small muted">Signed on this device, saved first, then sent to every device in range.</div></div>
+    ${locBox(loc)}
+    <label>What is happening?<input name="title" required maxlength="120" placeholder="e.g. Family stranded on first floor"></label>
+    <div class="row2"><label>Category<select name="category">${CATS.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
+      <label>People affected<input name="people" type="number" min="0" placeholder="unknown"></label></div>
+    <label>Severity<div class="seg">${[1, 2, 3, 4, 5].map((n) => `<label style="--c:${SEVCOL[n]}"><input type="radio" name="severity" value="${n}" ${n === 4 ? "checked" : ""}>${n} ${n === 5 ? "Critical" : n === 1 ? "Low" : ""}</label>`).join("")}</div></label>
+    <div class="row2"><label>Needs<select name="need"><option value="">Nothing specific</option>${RTYPES.slice(0, 8).map((t) => `<option value="${t}">${pretty(t)}</option>`).join("")}</select></label>
+      <label>Units<input name="units" type="number" min="1" value="1"></label></div>
+    <label>Details<textarea name="description" rows="3" maxlength="2000" placeholder="Landmark, access, water level…"></textarea></label>
+    <div class="ferr"></div><button class="btn primary block">Sign &amp; send report</button></form>`;
+  const form = $("#repForm", pb);
+  if (prev) Object.entries(prev).forEach(([k, v]) => { const f = form.elements[k]; if (f && f.type !== "radio" && !(f instanceof RadioNodeList)) f.value = v; else if (f instanceof RadioNodeList) f.value = v; });
+  $("#gps", pb).onclick = () => locate((l) => { S.map.loc = l; panelReport(pb); drawMarks(); }, $(".ferr", pb));
+  onSubmit(form, async (f) => {
+    if (!S.map.loc) throw new Error("Set the location first: click the map or use your location.");
+    const r = await post("/api/reports", { title: f.title, category: f.category, description: f.description || "", severity: +f.severity,
+      people_affected: f.people ? +f.people : null, lat: S.map.loc.lat, lon: S.map.loc.lon, accuracy_m: S.map.loc.acc, location_source: S.map.loc.src,
+      needs: f.need ? [{ resource_type: f.need, units: Math.max(1, +f.units || 1) }] : [] });
+    const n = S.status.connected_peers.length;
+    flash(n ? `Report signed and sent to ${n} device${n > 1 ? "s" : ""}` : "Report saved on this device · it will send when a device is in range");
+    S.map.loc = null; pb.innerHTML = ""; S.map.sel = r.event_id; await refreshMap(); setTab("detail", true);
+  });
+}
+function panelResource(pb) {
+  const loc = S.map.loc, prev = $("#resForm", pb) ? Object.fromEntries(new FormData($("#resForm", pb))) : null;
+  pb.innerHTML = `<form class="form" id="resForm" autocomplete="off"><div><h2 style="margin:0">Add a resource</h2><div class="small muted">Something your team can send: a boat, a medical team, a shelter. Only this device can update it later.</div></div>
+    ${locBox(loc)}
+    <div class="row2"><label>Type<select name="type">${RTYPES.map((t) => `<option value="${t}">${pretty(t)}</option>`).join("")}</select></label>
+      <label>Capacity<input name="capacity" type="number" min="1" value="1"></label></div>
+    <label>Name<input name="name" required maxlength="80" placeholder="e.g. Fishermen's boat, Velachery"></label>
+    <div class="ferr"></div><button class="btn primary block">Add resource</button></form>`;
+  const form = $("#resForm", pb);
+  if (prev) Object.entries(prev).forEach(([k, v]) => { if (form.elements[k]) form.elements[k].value = v; });
+  $("#gps", pb).onclick = () => locate((l) => { S.map.loc = l; panelResource(pb); drawMarks(); }, $(".ferr", pb));
+  onSubmit(form, async (f) => {
+    if (!S.map.loc) throw new Error("Set where the resource is: click the map or use your location.");
+    const slug = f.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || f.type;
+    await post("/api/resources", { resource_id: `${slug}-${Date.now().toString(36).slice(-4)}`, resource_type: f.type, name: f.name, capacity: +f.capacity || 1,
+      lat: S.map.loc.lat, lon: S.map.loc.lon, accuracy_m: S.map.loc.acc });
+    flash(`${f.name} added and shared`); S.map.loc = null; pb.innerHTML = ""; setTab("list"); refreshMap();
+  });
+}
+function panelRoad(pb) {
+  const s = S.graph.segments.find((x) => x.id === S.map.road); if (!s) return setTab("list");
+  const st = (MAPDATA?.roads || {})[s.id] || "unknown";
+  pb.innerHTML = `<button class="back">← Incidents</button><h2>${esc(s.name)}</h2>
+    <div class="chips" style="margin-bottom:14px"><span class="badge ${st === "blocked" ? "b-red" : st === "flooded" ? "b-blue" : st === "passable" ? "b-green" : "b-muted"}">${esc(st)}</span>
+      ${s.flood_prone ? '<span class="badge b-amber">near water: flood-prone</span>' : ""}<span class="badge b-muted">${Math.round(s.length_m || 0)} m</span></div>
+    <h3>What is this road like now?</h3><div class="grid" style="grid-template-columns:1fr 1fr;gap:8px">
+      ${[["blocked", "Blocked"], ["flooded", "Flooded"], ["passable", "Passable"], ["unknown", "Not sure"]].map(([v, l]) => `<button class="btn ${v === st ? "primary" : ""}" data-st="${v}">${l}</button>`).join("")}</div>
+    <p class="small muted" style="margin-top:12px">Every device routes boats and vehicles around roads reported blocked or flooded.</p>`;
+  $(".back", pb).onclick = () => setTab("list");
+  $$("[data-st]", pb).forEach((b) => b.addEventListener("click", async () => { try { await post("/api/roads/" + encodeURIComponent(s.id), { status: b.dataset.st, note: "" });
+    flash(`${s.name} marked ${b.dataset.st}`); await refreshMap(); } catch (x) { flash(x.message, true); } }));
 }
 
-/* ====================================================================== RESOURCES */
-VIEWS.resources = async (el) => {
-  const inv = await api("/api/resources");
-  const me = S.status.node_id;
-  el.innerHTML = head("Resources", "Availability as last reported by each owner. Stale or conflicting entries are left out of recommendations.") + `
-    <div class="card flush"><table><thead><tr><th style="padding-left:20px">Resource</th><th>Type</th><th>Capacity</th><th>Availability</th><th>Updated</th><th>Owner</th><th></th></tr></thead><tbody>
-    ${inv.map((r) => `<tr><td style="padding-left:20px"><b>${esc(r.name)}</b><div class="mono muted">${esc(r.id)}</div></td><td>${esc(prettyType(r.type))}</td><td>${esc(r.capacity)}</td>
-      <td>${r.conflicted ? '<span class="badge b-red">⚠ conflicting</span>' : r.available ? '<span class="badge b-green">available</span>' : '<span class="badge b-muted">unavailable</span>'}</td>
-      <td>${r.age_min > 120 ? `<span class="badge b-amber">${r.age_min} min · stale</span>` : r.age_min + " min ago"}</td><td class="mono">${r.owner === me ? "this device" : short(r.owner)}</td>
-      <td style="padding-right:20px">${r.owner === me || isCoord() ? `<button class="btn sm ghost" data-toggle="${esc(r.id)}" data-av="${r.available}">${r.available ? "Mark unavailable" : "Mark available"}</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="7" class="empty">No resources advertised.</td></tr>'}</tbody></table></div>
-    <div class="card" style="margin-top:16px"><h3>Advertise a resource from this device</h3><form id="resForm" style="gap:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">
-      <input class="inp" name="resource_id" placeholder="id, e.g. boat-9" required><select class="inp" name="resource_type">${["boat", "vehicle", "rescue_team", "medical_team", "first_aid_kit", "shelter", "comm_equipment", "food_water", "generator"].map((t) => `<option value="${t}">${prettyType(t)}</option>`).join("")}</select>
-      <input class="inp" name="name" placeholder="name" required><input class="inp" name="capacity" type="number" value="1" min="1"><input class="inp" name="lat" type="number" step="0.00001" value="12.98" required><input class="inp" name="lon" type="number" step="0.00001" value="80.22" required>
-      <button class="btn primary">Advertise</button></form></div>`;
-  el.querySelectorAll("[data-toggle]").forEach((b) => b.addEventListener("click", async () => { try { await post(`/api/resources/${b.dataset.toggle}/update`, { available: b.dataset.av !== "true" }); toast("Resource update signed"); render(); } catch (e) { toast(e.message, true); } }));
-  $("#resForm").addEventListener("submit", async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
-    try { await post("/api/resources", Object.assign(f, { capacity: +f.capacity, lat: +f.lat, lon: +f.lon })); toast("Resource advertised"); render(); } catch (err) { toast(err.message, true); } });
+/* ================================================================== incident detail (map panel + incidents page) */
+async function renderIncidentDetail(box, id, inPanel = false) {
+  let d; try { d = await api("/api/incidents/" + id); } catch { box.innerHTML = '<div class="empty">This incident is not known to this device.</div>'; return; }
+  const i = d.incident, a = d.assessment;
+  const dups = (await api("/api/duplicates")).filter((x) => x.a === id || x.b === id);
+  const titleOf = (oid) => esc(MAPDATA?.incidents.find((q) => q.id === oid)?.title || "another report");
+  const statuses = ["under_review", "corroborated", "disputed", "resolved", "reopened"].filter((s) => isResponder() || !["corroborated", "disputed", "resolved"].includes(s));
+  box.innerHTML = `${inPanel ? '<button class="back">← Incidents</button>' : ""}<h2>${esc(i.title)}</h2>
+    <div class="chips">${sev(i.severity.value)} ${label(a.label)} <span class="badge b-muted">${esc(pretty(i.category))}</span> <span class="badge b-muted">${esc(pretty(i.status.value))}</span></div>
+    ${i.status.conflicted || i.severity.conflicted ? '<div class="note err">Two devices changed this at the same time. Resolve it under Coordination before acting.</div>' : ""}
+    <div style="margin:14px 0">${confBar(a.confidence)}</div>
+    <dl class="kv">${i.description ? `<dt>Details</dt><dd>${esc(i.description)}</dd>` : ""}
+      <dt>Reported</dt><dd>${age(i.created_at)} by <b>${who(i.created_by)}</b></dd>
+      <dt>Location</dt><dd>${fmtLoc(i.location)} · ±${i.location.accuracy_m} m · ${esc(i.location.source)}</dd>
+      <dt>People</dt><dd>${esc(i.people_affected.value ?? "unknown")}</dd>
+      <dt>Needs</dt><dd>${(i.needs.value || []).map((n) => `${n.units} × ${esc(pretty(n.resource_type))}`).join(", ") || "—"}</dd>
+      <dt>Assigned</dt><dd>${d.assignments.filter((x) => x.state === "approved").map((x) => esc(x.resource_id)).join(", ") || '<span class="muted">nothing yet</span>'}</dd></dl>
+    <h3 style="margin-top:18px">Why this confidence</h3><ul class="small" style="margin:0;padding-left:18px;color:var(--text2)">${a.factors.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
+    ${dups.length ? `<h3 style="margin-top:18px">Possible duplicates</h3>${dups.map((x) => { const other = x.a === id ? x.b : x.a; return `<div class="item small"><b>${titleOf(other)}</b> · ${Math.round(x.score * 100)}% match
+      <div class="muted">${x.explanation.map(esc).join(" · ")}</div><div class="chips" style="margin-top:6px"><button class="btn sm" data-link="${other}|DUPLICATE_OF">Same incident</button><button class="btn sm ghost" data-link="${other}|CORROBORATES">Corroborates</button></div></div>`; }).join("")}` : ""}
+    <h3 style="margin-top:18px">Observations · ${d.observations.length}</h3>${d.observations.map((o) => `<div class="item small"><span class="badge ${o.stance === "contradicts" ? "b-red" : o.source_type === "model" ? "b-violet" : "b-muted"}">${o.stance === "contradicts" ? "contradicts" : o.source_type === "model" ? "camera" : "supports"}</span> ${esc(o.description)} <span class="muted">· ${who(o.origin)} · ${age(o.created_at)}</span></div>`).join("") || '<p class="small muted">None yet.</p>'}
+    <form class="form" id="obsForm" style="margin-top:10px"><textarea name="text" rows="2" required maxlength="500" placeholder="Add what you see here…"></textarea>
+      <div class="chips"><button class="btn sm" name="stance" value="supports">Add observation</button><button class="btn sm ghost" name="stance" value="contradicts">Report contradiction</button></div><div class="ferr"></div></form>
+    <h3 style="margin-top:18px">Status</h3><div class="chips">${statuses.map((s) => `<button class="btn sm ${s === i.status.value ? "primary" : "ghost"}" data-status="${s}">${pretty(s)}</button>`).join("")}</div>
+    <h3 style="margin-top:18px">History</h3><ul class="timeline">${d.timeline.map((t) => `<li><b>${esc(t.summary)}</b><div class="small muted">${age(t.at)} · ${who(t.by)}${t.hops ? ` · relayed ${t.hops} hop${t.hops > 1 ? "s" : ""}` : ""}</div></li>`).join("")}</ul>`;
+  $(".back", box)?.addEventListener("click", () => setTab("list"));
+  $$("[data-status]", box).forEach((b) => b.addEventListener("click", async () => { try { await post(`/api/incidents/${id}/update`, { status: b.dataset.status, note: "" }); flash(`Marked ${pretty(b.dataset.status)}`); renderIncidentDetail(box, id, inPanel); } catch (x) { flash(x.message, true); } }));
+  $$("[data-link]", box).forEach((b) => b.addEventListener("click", async () => { const [other, rel] = b.dataset.link.split("|");
+    try { await post("/api/links", { source_id: other, target_id: id, relation: rel, rationale: "confirmed by operator" }); flash("Reports linked · originals kept"); renderIncidentDetail(box, id, inPanel); } catch (x) { flash(x.message, true); } }));
+  onSubmit($("#obsForm", box), async (v, sub) => {
+    await post("/api/observations", { incident_id: id, category: i.category, description: v.text.trim(), lat: i.location.lat, lon: i.location.lon, accuracy_m: 50, reported_urgency: i.severity.value, stance: sub?.value || "supports" });
+    flash("Observation signed and shared"); renderIncidentDetail(box, id, inPanel); });
+}
+
+/* ================================================================== INCIDENTS page */
+VIEWS.incidents = async (el) => {
+  const inc = await api("/api/incidents");
+  el.innerHTML = head("Incidents", "Every report known to this device, with evidence and confidence. Corroborated is not proven.") + `
+    <div class="split"><div class="card flush" style="overflow-x:auto"><table><thead><tr><th>Severity</th><th>Incident</th><th>Verification</th><th>Confidence</th><th>Status</th></tr></thead><tbody>
+      ${inc.map((i) => `<tr class="click ${S.detail === i.id ? "sel" : ""}" data-inc="${i.id}"><td>${sev(i.severity.value)}</td><td><b>${esc(i.title)}</b><div class="small muted">${esc(pretty(i.category))} · ${age(i.created_at)} · ${who(i.created_by)}</div></td>
+        <td>${label(i.assessment?.label)}<div class="small muted">${i.assessment?.independent_sources ?? 0} independent source(s)</div></td><td>${confBar(i.assessment?.confidence)}</td>
+        <td>${esc(pretty(i.status.value))}<div class="small muted">${i.assignments.filter((a) => a.state === "approved").length} assigned</div></td></tr>`).join("") || '<tr><td colspan="5" class="empty">No incidents reported yet. Report one from the Map.</td></tr>'}</tbody></table></div>
+      <div class="card" id="incDetail" style="position:sticky;top:80px">${S.detail ? "Loading…" : '<div class="empty">Select an incident to see its evidence and history.</div>'}</div></div>`;
+  $$("[data-inc]", el).forEach((r) => r.addEventListener("click", () => { S.detail = r.dataset.inc; $$("tr.sel", el).forEach((x) => x.classList.remove("sel")); r.classList.add("sel"); renderIncidentDetail($("#incDetail"), S.detail); }));
+  if (S.detail) renderIncidentDetail($("#incDetail"), S.detail);
 };
 
-/* ====================================================================== COORDINATION */
+/* ================================================================== COORDINATION */
 VIEWS.coordination = async (el) => {
-  const [rec, cmp, conf] = await Promise.all([api("/api/recommendations?algorithm=" + S.algo), api("/api/allocation/compare"), api("/api/conflicts")]);
-  const num = (v) => typeof v === "number" ? v.toFixed(2) : v;
-  el.innerHTML = head("Coordination", "Explainable, provisional recommendations. Nothing is dispatched until a coordinator approves it.",
-    `<select class="inp" id="algo"><option value="mincost" ${S.algo === "mincost" ? "selected" : ""}>Min-cost flow (optimised)</option><option value="greedy" ${S.algo === "greedy" ? "selected" : ""}>Greedy baseline</option></select>`) + `
-    ${!isCoord() ? `<div class="warnbox">Your role (${esc(prettyType(role()))}) can review recommendations but not approve them.</div>` : ""}
-    ${conf.length ? `<div class="card" style="margin-bottom:16px;border-color:color-mix(in srgb,var(--red) 40%,transparent)"><h3 style="color:var(--red)">Conflicts needing a human · ${conf.length}</h3>${conf.map((c) => `<div class="item"><b>⚠ ${esc(prettyType(c.kind))}</b> · ${esc(c.title)} ${c.field ? `· field <b>${esc(c.field)}</b>` : ""} ${c.capacity != null ? `· capacity ${c.capacity}, approved ${c.approved_units}` : ""} ${c.concurrent ? '<span class="badge b-amber">made during a network split</span>' : ""}
-      <div class="small" style="margin-top:6px">${c.heads.map((h) => `<div style="display:flex;gap:8px;align-items:center;margin:6px 0">• ${h.value !== undefined ? `value <b>${esc(JSON.stringify(h.value))}</b>` : ""} ${h.assignment_id ? `<b>${esc(h.assignment_id)}</b> → ${esc(h.resource_id || "")}` : ""} <span class="mono muted">${short(h.event_id)}</span>
-        ${isCoord() ? (h.assignment_id ? `<button class="btn sm danger" data-cancel="${esc(h.assignment_id)}">Cancel this one</button>` : `<button class="btn sm" data-resolve="${esc(c.key)}" data-chosen="${h.event_id}">Keep this value</button>`) : ""}</div>`).join("")}</div></div>`).join("")}</div>` : ""}
-    <div class="card"><div class="chips" style="margin-bottom:6px"><h3 style="margin:0">Recommendations</h3><span class="badge b-violet">${esc(rec.solver)}</span><span class="badge b-muted">${rec.compute_ms.toFixed(1)} ms</span><span class="badge b-muted">objective ${rec.objective.toFixed(1)}</span></div>
-      ${rec.recommendations.map((r) => `<div class="item"><div class="chips"><b>${esc(r.resource_name)}</b><span class="muted">→</span><b>${esc(r.incident_title)}</b> ${label(r.verification)} <span class="badge b-muted">ETA ~${r.eta_min} min · ${r.distance_km} km</span><span class="badge b-muted">urgency ${r.urgency}</span></div>
-        <div class="small" style="margin:6px 0;color:var(--text2)">${esc(r.rationale)}</div>${r.warnings.map((w) => `<div class="small" style="color:var(--amber);margin:2px 0">⚠ ${esc(w)}</div>`).join("")}
-        <details class="small"><summary>Alternatives & assumptions</summary><ul>${r.alternatives.map((a) => `<li>${esc(a.name)}: ${a.eta_min != null ? "ETA " + a.eta_min + " min · " : ""}${esc(a.why_not)}</li>`).join("") || "<li>No other compatible resource.</li>"}</ul><ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details>
-        <div class="chips">${isCoord() ? `<button class="btn primary sm" data-approve="${r.incident_id}|${esc(r.resource_id)}|${r.units}">Approve (simulated)</button>` : ""} ${canPropose() ? `<button class="btn sm" data-propose="${r.incident_id}|${esc(r.resource_id)}|${r.units}">Publish as proposal</button>` : ""}</div></div>`).join("") || '<div class="empty">No open needs or no feasible resources.</div>'}</div>
-    <div class="grid g2" style="margin-top:16px"><div class="card"><h3>Unmet demand</h3>${rec.unmet.map((u) => `<div class="warnbox"><b>${esc(u.incident_title)}</b>: ${u.units_short} × ${esc(prettyType(u.resource_type))} short<div class="small muted">${u.reasons.map(esc).join("; ")}</div></div>`).join("") || '<div class="okbox">Every known need has a feasible recommendation.</div>'}
-      ${rec.excluded_resources.length ? `<h3 style="margin-top:16px">Excluded resources</h3>${rec.excluded_resources.map((x) => `<div class="small">• ${esc(x.name)}: ${esc(x.reason)}</div>`).join("")}` : ""}</div>
-      <div class="card"><h3>Greedy vs optimised · live state</h3><table class="cmp"><thead><tr><th></th><th>Greedy</th><th>Min-cost</th></tr></thead><tbody>${["objective", "weighted_travel_min", "unmet_units", "compute_ms", "solver"].map((k) => `<tr><td>${prettyType(k)}</td><td>${esc(num(cmp.greedy[k]))}</td><td>${esc(num(cmp.mincost[k]))}</td></tr>`).join("")}</tbody></table><p class="hint">Lower objective = less urgency-weighted delay and unmet demand.</p></div></div>`;
+  const [rec, cmp, conf, inc] = await Promise.all([api("/api/recommendations?algorithm=" + S.algo), api("/api/allocation/compare"), api("/api/conflicts"), api("/api/incidents")]);
+  const num = (v) => typeof v === "number" ? (+v.toFixed(2)).toString() : v;
+  const titleOf = (id) => esc(inc.find((q) => q.id === id)?.title || "incident");
+  el.innerHTML = head("Coordination", "Recommendations computed on this device. Nothing is dispatched until a coordinator approves it.",
+    `<select class="inp" id="algo" style="width:auto"><option value="mincost" ${S.algo === "mincost" ? "selected" : ""}>Optimised (min-cost flow)</option><option value="greedy" ${S.algo === "greedy" ? "selected" : ""}>Greedy baseline</option></select>`) + `
+    ${!isCoord() ? `<div class="note warn">Your role (${esc(pretty(role()))}) can see recommendations; a coordinator approves them.</div>` : ""}
+    ${conf.length ? `<div class="card" style="margin-bottom:16px;border-color:color-mix(in srgb,var(--red) 40%,transparent)"><h3 style="color:var(--red)">Needs a decision · ${conf.length}</h3>${conf.map((c) => `<div class="item"><b>${esc(pretty(c.kind))}</b> · ${esc(c.title)} ${c.field ? `· ${esc(c.field)}` : ""} ${c.capacity != null ? `· capacity ${c.capacity}, booked ${c.approved_units}` : ""} ${c.concurrent ? '<span class="badge b-amber">made while devices were out of contact</span>' : ""}
+      ${c.heads.map((h) => `<div style="display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap"><span class="small">${h.value !== undefined ? `value <b>${esc(JSON.stringify(h.value))}</b>` : ""} ${h.assignment_id ? `<b>${esc(h.resource_id || "")}</b> → ${titleOf(h.incident_id)}` : ""} <span class="muted">${h.by ? "by " + who(h.by) : ""}</span></span>
+        ${isCoord() ? (h.assignment_id ? `<button class="btn sm danger" data-cancel="${esc(h.assignment_id)}">Cancel this booking</button>` : `<button class="btn sm" data-resolve="${esc(c.key)}" data-chosen="${h.event_id}">Keep this value</button>`) : ""}</div>`).join("")}</div>`).join("")}</div>` : ""}
+    <div class="card"><div class="chips" style="margin-bottom:6px"><h3 style="margin:0">Recommendations</h3><span class="badge b-violet">${esc(pretty(rec.solver))}</span><span class="badge b-muted">${rec.compute_ms.toFixed(1)} ms</span></div>
+      ${rec.recommendations.map((r) => `<div class="item"><div class="chips"><b>${esc(r.resource_name)}</b><span class="muted">→</span><b>${esc(r.incident_title)}</b> ${label(r.verification)} <span class="badge b-muted">ETA ~${r.eta_min} min · ${r.distance_km} km</span></div>
+        <div class="small" style="margin:6px 0;color:var(--text2)">${esc(r.rationale)}</div>${r.warnings.map((w) => `<div class="small" style="color:var(--amber)">⚠ ${esc(w)}</div>`).join("")}
+        <details class="small"><summary>Alternatives</summary><ul>${r.alternatives.map((a) => `<li>${esc(a.name)}: ${a.eta_min != null ? "ETA " + a.eta_min + " min · " : ""}${esc(a.why_not)}</li>`).join("") || "<li>No other compatible resource.</li>"}</ul></details>
+        ${isCoord() ? `<button class="btn primary sm" style="margin-top:6px" data-approve="${r.incident_id}|${esc(r.resource_id)}|${r.units}">Approve</button>` : ""}</div>`).join("") || '<div class="empty">No open needs, or no resource can reach them. Add resources from the Map.</div>'}</div>
+    <div class="grid g2" style="margin-top:16px"><div class="card"><h3>Unmet needs</h3>${rec.unmet.map((u) => `<div class="note warn"><b>${esc(u.incident_title)}</b>: ${u.units_short} × ${esc(pretty(u.resource_type))} short<div class="small muted">${u.reasons.map(esc).join("; ")}</div></div>`).join("") || '<div class="note ok">Every known need has a feasible recommendation.</div>'}</div>
+      <div class="card"><h3>Optimised vs greedy, on live data</h3><table><thead><tr><th></th><th>Greedy</th><th>Optimised</th></tr></thead><tbody>${["objective", "weighted_travel_min", "unmet_units", "compute_ms"].map((k) => `<tr><td>${pretty(k)}</td><td>${esc(num(cmp.greedy[k]))}</td><td><b>${esc(num(cmp.mincost[k]))}</b></td></tr>`).join("")}</tbody></table><p class="small muted" style="margin-top:8px">Lower objective = less urgency-weighted delay and unmet need.</p></div></div>`;
   $("#algo").addEventListener("change", (e) => { S.algo = e.target.value; render(); });
-  el.querySelectorAll("[data-approve]").forEach((b) => b.addEventListener("click", async () => { const [i, r, u] = b.dataset.approve.split("|");
-    try { await post("/api/assignments/approve", { incident_id: i, resource_id: r, units: +u, note: "approved in dashboard" }); toast("Assignment approved and signed (simulated)"); render(); } catch (e) { toast(e.message, true); } }));
-  el.querySelectorAll("[data-propose]").forEach((b) => b.addEventListener("click", async () => { const [i, r, u] = b.dataset.propose.split("|");
-    try { await post("/api/agents/coordination/propose", { incident_id: i, resource_id: r, units: +u, algorithm: S.algo }); toast("Proposal published"); } catch (e) { toast(e.message, true); } }));
-  el.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", async () => { const why = await ask("Cancel assignment", { value: "resource already committed elsewhere", ok: "Cancel assignment" }); if (!why) return;
-    try { await post(`/api/assignments/${encodeURIComponent(b.dataset.cancel)}/cancel`, { reason: why }); toast("Cancellation signed"); render(); } catch (e) { toast(e.message, true); } }));
-  el.querySelectorAll("[data-resolve]").forEach((b) => b.addEventListener("click", async () => { const note = await ask("Resolve conflict", { value: "verified by radio", ok: "Resolve" }); if (!note) return;
-    try { await post("/api/conflicts/resolve", { conflict_key: b.dataset.resolve, chosen_event_id: b.dataset.chosen, note }); toast("Resolution signed"); render(); } catch (e) { toast(e.message, true); } }));
+  $$("[data-approve]", el).forEach((b) => b.addEventListener("click", async () => { const [i, r, u] = b.dataset.approve.split("|"); b.disabled = true;
+    try { await post("/api/assignments/approve", { incident_id: i, resource_id: r, units: +u, note: "" }); flash("Assignment approved, signed and shared"); render(); } catch (x) { flash(x.message, true); b.disabled = false; } }));
+  $$("[data-cancel]", el).forEach((b) => arm(b, async () => { await post(`/api/assignments/${encodeURIComponent(b.dataset.cancel)}/cancel`, { reason: "double booking resolved by coordinator" }); flash("Booking cancelled"); render(); }));
+  $$("[data-resolve]", el).forEach((b) => arm(b, async () => { await post("/api/conflicts/resolve", { conflict_key: b.dataset.resolve, chosen_event_id: b.dataset.chosen, note: "resolved by coordinator" }); flash("Conflict resolved"); render(); }));
 };
 
-/* ====================================================================== VISION */
-VIEWS.vision = async (el) => {
-  const v = await api("/api/vision");
-  el.innerHTML = head("Edge Vision", "On-device ONNX inference. Only detection metadata is shared, never pixels.") + `
-    <div class="grid g2"><div class="card"><h3>Model</h3>${v.available ? `<div class="okbox">✓ ${esc(v.model_id)} ${esc(v.model_version)} · ${esc(v.provider)}</div>` : `<div class="warnbox">Model not loaded: ${esc(v.reason)}<br>Start with <span class="mono">NEXUS_MODEL=/path/model.onnx</span>. Manual reporting is unaffected.</div>`}
-      <dl class="kv small" style="margin-top:12px"><dt>Classes</dt><dd>${esc((v.classes || []).join(", ") || "—")}</dd><dt>Input</dt><dd>${esc((v.input_size || []).join("×") || "—")}</dd><dt>Threshold</dt><dd>${esc(v.threshold ?? "—")}</dd><dt>Inferences</dt><dd>${esc(v.inferences ?? 0)}</dd><dt>Latency p50 / p95</dt><dd>${esc(v.p50_ms ?? "—")} / ${esc(v.p95_ms ?? "—")} ms</dd></dl>
-      <p class="hint">Scores are model confidence, not probability of danger. Detections need human review.</p></div>
-      <div class="card"><h3>Analyse an image</h3><form id="visForm" class="form" style="padding:0"><input type="file" name="file" accept="image/*" required ${v.available ? "" : "disabled"}>
-        <div class="row2"><label>Lat <input name="lat" type="number" step="0.00001" value="12.9776"></label><label>Lon <input name="lon" type="number" step="0.00001" value="80.2226"></label></div>
-        <label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="publish" value="true" style="min-height:0"> Publish detections as a signed observation</label><button class="btn primary" ${v.available ? "" : "disabled"}>Run local inference</button></form>
-        <canvas id="visCanvas" style="max-width:100%;margin-top:12px;border-radius:10px"></canvas><div id="visOut"></div></div></div>`;
-  const form = $("#visForm"); if (!form) return;
-  form.addEventListener("submit", async (e) => { e.preventDefault(); const fd = new FormData(form); const file = fd.get("file"); if (!fd.get("publish")) fd.set("publish", "false");
-    try { const r = await post("/api/vision/detect", fd); const res = r.result; const img = new Image(); img.onload = () => { const c = $("#visCanvas"); c.width = img.width; c.height = img.height; const g = c.getContext("2d"); g.drawImage(img, 0, 0);
-        g.lineWidth = Math.max(2, img.width / 300); g.font = `${Math.max(12, img.width / 50)}px sans-serif`; res.detections.forEach((d) => { g.strokeStyle = "#2ee6c5"; g.strokeRect(d.box[0], d.box[1], d.box[2] - d.box[0], d.box[3] - d.box[1]); g.fillStyle = "#2ee6c5"; g.fillText(`${d.class} ${(d.confidence * 100).toFixed(0)}%`, d.box[0] + 3, d.box[1] + 16); }); };
-      img.src = URL.createObjectURL(file);
-      $("#visOut").innerHTML = `<p class="small">${res.detections.length} detection(s) · ${res.latency_ms} ms · sha256 <span class="mono">${esc(res.image_sha256.slice(0, 16))}…</span> ${r.published_event_id ? `· published <span class="mono">${short(r.published_event_id)}</span>` : ""}</p>${res.warnings.map((w) => `<div class="warnbox small">${esc(w)}</div>`).join("")}`;
-    } catch (err) { toast(err.message, true); } });
+/* ================================================================== RESOURCES */
+VIEWS.resources = async (el) => {
+  const inv = await api("/api/resources"); const me = S.status.node_id;
+  el.innerHTML = head("Resources", "What each team can send, as last reported by its owner. Stale or disputed entries are not recommended.",
+    `<button class="btn primary" id="addRes">Add on map</button>`) + `
+    <div class="card flush"><table><thead><tr><th>Resource</th><th>Type</th><th>Capacity</th><th>Availability</th><th>Updated</th><th>Owner</th><th></th></tr></thead><tbody>
+    ${inv.map((r) => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(pretty(r.type))}</td><td>${esc(r.capacity)}</td>
+      <td>${r.conflicted ? '<span class="badge b-red">conflicting reports</span>' : r.available ? '<span class="badge b-green">available</span>' : '<span class="badge b-muted">unavailable</span>'}</td>
+      <td>${r.age_min > 120 ? `<span class="badge b-amber">${r.age_min} min · stale</span>` : r.age_min < 1 ? "just now" : r.age_min + " min ago"}</td><td>${who(r.owner)}</td>
+      <td>${r.owner === me || isCoord() ? `<button class="btn sm ghost" data-toggle="${esc(r.id)}" data-av="${r.available}">${r.available ? "Mark unavailable" : "Mark available"}</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="7" class="empty">No resources yet. Use “Add on map” to place a boat, team or shelter.</td></tr>'}</tbody></table></div>`;
+  $("#addRes").onclick = () => { S.map.tab = "resource"; go("map"); };
+  $$("[data-toggle]", el).forEach((b) => b.addEventListener("click", async () => { try { await post(`/api/resources/${b.dataset.toggle}/update`, { available: b.dataset.av !== "true" }); flash("Resource updated and shared"); render(); } catch (x) { flash(x.message, true); } }));
 };
 
-/* ====================================================================== MESH */
-VIEWS.mesh = async (el) => {
-  const p = await api("/api/peers"); const W = 640, H = 340, cx = W / 2, cy = H / 2;
-  const peers = p.peers; const n = Math.max(peers.length, 1);
-  const nodesSvg = peers.map((x, k) => { const ang = (2 * Math.PI * k) / n - Math.PI / 2, R = 125; const px = cx + R * Math.cos(ang), py = cy + R * Math.sin(ang);
-    return `<line x1="${cx}" y1="${cy}" x2="${px}" y2="${py}" stroke="${x.connected ? "#2ee6c5" : "#4a5670"}" stroke-width="${x.connected ? 3 : 1.5}" stroke-dasharray="${x.connected ? "8 6" : "3 6"}">${x.connected ? '<animate attributeName="stroke-dashoffset" from="28" to="0" dur="1s" repeatCount="indefinite"/>' : ""}</line>
-      <circle cx="${px}" cy="${py}" r="24" fill="var(--surface2)" stroke="${x.connected ? "#2ee6c5" : "#4a5670"}" stroke-width="2"/><text x="${px}" y="${py + 4}" text-anchor="middle" font-size="11" font-family="monospace" fill="currentColor">${short(x.node_id).slice(0, 4)}</text>
-      <text x="${px}" y="${py + 42}" text-anchor="middle" font-size="12" fill="currentColor">${esc((x.member?.display_name || x.display_name || "").slice(0, 22))}</text>`; }).join("");
-  el.innerHTML = head("Mesh", "Direct, authenticated, encrypted links of this device. Messages reach further devices by store-and-forward over these links.") + `
-    <div class="grid g2"><div class="card topo"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Peer topology" style="color:var(--text)">${nodesSvg}<circle cx="${cx}" cy="${cy}" r="30" fill="#2ee6c5"/><text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="12" font-weight="800" fill="#04201b">THIS</text></svg>
-      <div class="legend"><span><b style="color:#2ee6c5">━</b> connected · Noise-style encrypted</span><span>┅ known, out of range</span></div></div>
-      <div class="card"><h3>Connect to a peer</h3><form id="connForm" class="chips"><input class="inp" name="address" placeholder="192.168.43.12:47800" required style="flex:1"><button class="btn primary">Connect</button></form>
-        <p class="hint">On a hotspot / shared Wi-Fi, start nodes with <span class="mono">--discovery</span> to find peers automatically.</p>
-        <h3 style="margin-top:20px">Fault injection (demo)</h3><p class="small muted">Simulate radio range loss: this device stops talking to the selected peers.</p>
-        <div class="chips">${p.members.filter((m) => m.node_id !== p.self).map((m) => `<label class="pill" style="cursor:pointer"><input type="checkbox" class="iso" value="${m.node_id}"> ${esc(m.display_name)}</label>`).join("")}</div>
-        <div class="chips" style="margin-top:12px"><button class="btn" id="isoBtn">✂ Apply partition</button><button class="btn" id="healBtn">Heal</button>
-        <button class="btn ${S.status.paused ? "primary" : "ghost"}" id="pauseBtn">${S.status.paused ? "Resume participation" : "Pause participation"}</button></div></div></div>
-    <div class="card flush" style="margin-top:16px"><table><thead><tr><th style="padding-left:20px">Peer</th><th>Role</th><th>State</th><th>Address</th><th>Last seen</th><th>Traffic</th></tr></thead><tbody>
-    ${peers.map((x) => { const s = p.sessions.find((y) => y.peer_id === x.node_id); return `<tr><td style="padding-left:20px"><b>${esc(x.member?.display_name || x.display_name || "")}</b><div class="mono muted">${short(x.node_id)}</div></td><td>${esc(prettyType(x.member?.role || "?"))}${x.member?.revoked ? ' <span class="badge b-red">revoked</span>' : ""}</td>
-      <td>${x.connected ? '<span class="badge b-green">connected</span>' : x.blocked ? '<span class="badge b-red">blocked</span>' : '<span class="badge b-muted">out of range</span>'}</td><td class="mono">${esc(x.address || "")} ${esc(x.transport || "")}</td><td>${age(x.last_seen)}</td>
-      <td class="small">${s ? `${s.events_in} in / ${s.events_out} out · ${(s.bytes_in / 1024).toFixed(1)} / ${(s.bytes_out / 1024).toFixed(1)} KiB` : `${x.sessions} past session(s)`}</td></tr>`; }).join("") || '<tr><td colspan="6" class="empty">No peers yet. Reports are stored and sync when a peer is in range.</td></tr>'}</tbody></table></div>`;
-  $("#connForm").addEventListener("submit", async (e) => { e.preventDefault(); try { const r = await post("/api/peers/connect", Object.fromEntries(new FormData(e.target))); toast(r.connected ? "Connected" : "Not reachable now; will retry automatically"); render(); } catch (err) { toast(err.message, true); } });
-  $("#isoBtn").addEventListener("click", async () => { const ids = [...el.querySelectorAll(".iso:checked")].map((c) => c.value); try { await post("/api/demo/partition", { isolate: ids }); toast(`Partition applied (${ids.length} peer(s) cut)`); refreshStatus().then(render); } catch (e) { toast(e.message, true); } });
-  $("#healBtn").addEventListener("click", async () => { await post("/api/demo/partition", { isolate: [] }); toast("Partition healed, reconnecting"); refreshStatus().then(render); });
-  $("#pauseBtn").addEventListener("click", async () => { await api("/api/participation?paused=" + !S.status.paused, { method: "POST" }); await refreshStatus(); render(); });
+/* ================================================================== DEVICES */
+VIEWS.devices = async (el) => {
+  const [j, p] = await Promise.all([api("/api/join"), api("/api/peers")]);
+  S.names = Object.fromEntries(j.members.map((m) => [m.node_id, m.display_name]));
+  const conn = new Set(p.peers.filter((x) => x.connected).map((x) => x.node_id)); const seen = Object.fromEntries(p.peers.map((x) => [x.node_id, x.last_seen]));
+  const admin = j.is_admin;
+  el.innerHTML = head("Devices", `Group <b>${esc(j.group.name)}</b> · ${j.members.length} member${j.members.length === 1 ? "" : "s"} · ${conn.size} connected now`) + `
+    <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)">
+      <div class="card">${admin ? `<h3>Add a device</h3><div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start"><img class="qr" src="/api/join/qr.svg?t=${Date.now()}" alt="Join QR code">
+        <ol class="steps" style="flex:1;min-width:180px"><li>Phone and this laptop on the same Wi-Fi or hotspot.</li><li>Open the NEXUS app → <b>Join a group</b> → scan this code.</li><li>Check the fingerprint on the phone matches the request, then approve.</li></ol></div>
+        <h3 style="margin-top:16px">Join code · for laptops: <span class="mono" style="text-transform:none">nexus up --join CODE</span></h3><div class="code">${esc(j.code)}</div>
+        <div class="chips" style="margin-top:10px"><button class="btn sm" id="copy">Copy code</button><button class="btn sm ghost" id="acc">${j.accept_joins ? "Stop accepting requests" : "Accept join requests"}</button></div>`
+      : `<h3>This group</h3><dl class="kv"><dt>Group</dt><dd>${esc(j.group.name)}</dd><dt>Your role</dt><dd>${esc(pretty(role()))}</dd></dl><p class="small muted" style="margin-top:10px">Only the group administrator can add or remove devices.</p>`}
+        <h3 style="margin-top:20px">This device's fingerprint</h3><div class="fp">${esc(j.fingerprint)}</div></div>
+      <div>${admin ? `<div class="card" style="margin-bottom:16px"><h3>Join requests · ${j.requests.length}</h3>${j.requests.map((r) => `<div class="item"><div class="chips"><b style="font-size:15px">${esc(r.display_name || "Unnamed device")}</b><span class="badge b-muted">${esc(r.platform || "?")}</span>${conn.has(r.node_id) ? '<span class="badge b-green">connected</span>' : '<span class="badge b-muted">offline</span>'}<span class="small muted">${age(r.at)}</span></div>
+          <div class="small muted" style="margin:6px 0 2px">fingerprint (must match the phone)</div><div class="fp" style="font-size:14px">${esc(r.fingerprint)}</div>
+          <form class="form jform" data-id="${r.node_id}" style="margin-top:10px"><div class="row2"><label>Name<input name="display_name" value="${esc(r.display_name)}" maxlength="80"></label>
+            <label>Role<select name="role">${ROLES.map((x) => `<option value="${x}" ${x === r.requested_role ? "selected" : ""}>${pretty(x)}</option>`).join("")}</select></label></div>
+            <div class="chips"><button class="btn primary sm">Approve</button><button type="button" class="btn sm danger" data-reject="${r.node_id}">Reject</button></div><div class="ferr"></div></form></div>`).join("") || '<div class="empty">No pending requests. Devices that scan the code appear here.</div>'}</div>` : ""}
+        <div class="card flush"><h3>Members</h3><table><tbody>${j.members.map((m) => `<tr><td style="width:24px"><span class="dot ${conn.has(m.node_id) || m.node_id === S.status.node_id ? "ok" : ""}"></span></td><td><b>${esc(m.display_name)}</b>${m.node_id === S.status.node_id ? ' <span class="badge b-teal">this device</span>' : ""}<div class="small muted">${m.node_id === S.status.node_id ? "" : conn.has(m.node_id) ? "connected" : seen[m.node_id] ? "last seen " + age(seen[m.node_id]) : "not seen yet"}</div></td>
+          <td>${esc(pretty(m.role))}</td><td>${m.revoked ? '<span class="badge b-red">removed</span>' : admin && m.role !== "administrator" ? `<button class="btn sm danger" data-revoke="${m.node_id}">Remove</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
+        <div class="card" style="margin-top:16px"><h3>Connect by address</h3><form class="chips" id="connForm"><input class="inp" name="address" placeholder="192.168.43.12:47800" required style="flex:1;width:auto"><button class="btn">Connect</button></form>
+          <p class="small muted" style="margin-top:8px">Devices on the same network find each other automatically. Use this only across subnets.</p></div></div></div>`;
+  $("#copy")?.addEventListener("click", async () => { try { await navigator.clipboard.writeText(j.code); flash("Join code copied"); } catch { flash("Copy failed: select the code text instead", true); } });
+  $("#acc")?.addEventListener("click", async () => { await post("/api/join/accepting?accept=" + !j.accept_joins); render(); });
+  $$(".jform", el).forEach((f) => onSubmit(f, async (v) => { await post(`/api/join/${f.dataset.id}/approve`, v); flash(`${v.display_name || "Device"} approved as ${pretty(v.role)}`); await refreshNames(); render(); }));
+  $$("[data-reject]", el).forEach((b) => arm(b, async () => { await post(`/api/join/${b.dataset.reject}/reject`); flash("Request rejected"); render(); }));
+  $$("[data-revoke]", el).forEach((b) => arm(b, async () => { await post(`/api/members/${b.dataset.revoke}/revoke`, { reason: "removed by administrator" }); flash("Device removed from the group"); render(); }, "Click again to remove"));
+  onSubmit($("#connForm"), async (v) => { const r = await post("/api/peers/connect", v); flash(r.connected ? "Connected" : "Not reachable now · will keep retrying"); render(); });
 };
 
-/* ====================================================================== AGENTS */
-VIEWS.agents = async (el) => {
-  const a = await api("/api/agents");
-  el.innerHTML = head("Agents", "Deterministic on-device agents with typed, validated action contracts.") + `
-    <div class="grid g3">${a.agents.map((g) => `<div class="card"><div class="chips" style="margin-bottom:8px"><b style="font-size:15px">${esc(prettyType(g.name))}</b><span class="badge b-muted">v${esc(g.version)}</span>${g.available ? '<span class="badge b-green">ready</span>' : `<span class="badge b-amber">${esc(g.availability_reason)}</span>`}</div>
-      <p class="small" style="color:var(--text2)">${esc(g.description)}</p><div class="chips">${g.capabilities.map((c) => `<span class="badge b-muted">${esc(c)}</span>`).join("")}</div>
-      <details class="small" style="margin-top:8px"><summary>${g.actions.length} action contract(s)</summary>${g.actions.map((x) => `<div style="margin-top:6px"><b>${esc(x.name)}</b> · ${esc(x.description)}<pre>${esc(JSON.stringify(x.input_schema.properties || {}, null, 1))}</pre></div>`).join("")}</details></div>`).join("")}</div>
-    <div class="card flush" style="margin-top:16px"><h3>Recent agent calls</h3><table><thead><tr><th style="padding-left:20px">Time</th><th>Agent.action</th><th>Caller</th><th>ms</th><th>Status</th></tr></thead><tbody>${a.trace.map((t) => `<tr><td style="padding-left:20px">${new Date(t.ts).toLocaleTimeString()}</td><td class="mono">${esc(t.agent)}.${esc(t.action)}</td><td>${esc(t.caller)}</td><td>${t.ms}</td><td>${esc(t.status)}</td></tr>`).join("") || '<tr><td colspan="5" class="empty">No calls yet.</td></tr>'}</tbody></table></div>`;
-};
-
-/* ====================================================================== SYNC */
+/* ================================================================== SYNC */
 VIEWS.sync = async (el) => {
   const [s, ev, del] = await Promise.all([api("/api/sync"), api("/api/events?limit=60"), api("/api/delivery")]);
-  const dstates = Object.values(del); const cnt = (k) => dstates.filter((d) => d.state === k).length;
-  el.innerHTML = head("Sync", `Anti-entropy over version vectors. Equal digests on two devices mean identical state · <span class="mono">${esc(s.digest.slice(0, 16))}</span>`) + `
-    <div class="grid g4">${[["Local only", cnt("local_only"), "warn"], ["Peer acknowledged", cnt("peer_acknowledged"), "ok"], ["Relayed onward", cnt("relayed"), "ok"], ["Events received", s.metrics.events_received || 0, ""], ["Duplicates suppressed", s.metrics.duplicates_suppressed || 0, ""], ["Pending (author unknown)", s.pending, s.pending ? "warn" : ""], ["Rejected", s.metrics.rejected || 0, s.metrics.rejected ? "bad" : "ok"], ["Expired", cnt("expired"), ""]].map(([l, v, c]) => `<div class="card stat ${c}"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("")}</div>
-    <p class="hint" style="margin:10px 0 0">Acknowledged = a peer stored it durably. It never means an emergency service received it.</p>
-    <div class="grid g2" style="margin-top:16px"><div class="card"><h3>Per-peer divergence</h3><table><thead><tr><th>Peer</th><th>They lack</th><th>We lack</th><th>Last sync</th></tr></thead><tbody>${Object.entries(s.peers).map(([k, v]) => `<tr><td class="mono">${short(k)}</td><td>${v.they_lack}</td><td>${v.we_lack}</td><td>${age(v.last_sync)}</td></tr>`).join("") || '<tr><td colspan="4" class="empty">No peer inventories yet.</td></tr>'}</tbody></table>
-      <h3 style="margin-top:20px">Version vector</h3><table><tbody>${Object.entries(s.summary.vv).map(([o, c]) => `<tr><td class="mono">${short(o)}</td><td>seq ${c}</td><td class="small muted">${(s.summary.extras[o] || []).length ? "gaps: +" + s.summary.extras[o].join(",") : ""}</td></tr>`).join("")}</tbody></table></div>
-      <div class="card"><h3>Event log</h3><div class="feed" style="max-height:520px">${ev.map((e) => `<div><span class="t">L${e.lamport}</span><span style="flex:1"><b>${esc(prettyType(e.type))}</b> <span class="mono muted">${short(e.event_id)} · seq ${e.seq}</span></span><span class="small muted">${e.hops ? `${e.hops} hop(s)` : "local"}</span>${e.status === "applied" ? "" : `<span class="badge b-amber">${esc(e.status)}</span>`}</div>`).join("")}</div></div></div>`;
+  const ds = Object.values(del), cnt = (k) => ds.filter((d) => d.state === k).length;
+  el.innerHTML = head("Sync", "Store-and-forward state of this device. Equal state digests on two devices mean identical data.") + `
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${[["Waiting to send", cnt("local_only")], ["Acknowledged by a device", cnt("peer_acknowledged")], ["Relayed onward", cnt("relayed")], ["Events received", s.metrics.events_received || 0], ["Duplicates ignored", s.metrics.duplicates_suppressed || 0], ["Rejected", s.metrics.rejected || 0]]
+      .map(([l, v]) => `<div class="card stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("")}</div>
+    <div class="grid g2" style="margin-top:16px"><div class="card"><h3>State digest</h3><div class="fp">${esc(s.digest)}</div>
+      <h3 style="margin-top:18px">Per device</h3><table><thead><tr><th>Device</th><th>They lack</th><th>We lack</th><th>Last sync</th></tr></thead><tbody>${Object.entries(s.peers).map(([k, v]) => `<tr><td>${who(k)}</td><td>${v.they_lack}</td><td>${v.we_lack}</td><td>${age(v.last_sync)}</td></tr>`).join("") || '<tr><td colspan="4" class="empty">No device has synced yet.</td></tr>'}</tbody></table></div>
+      <div class="card"><h3>Event log</h3><div class="feed" style="max-height:520px;overflow:auto">${ev.map((e) => `<div><span class="t">#${e.seq}</span><span style="flex:1"><b>${esc(pretty(e.type).toLowerCase())}</b> <span class="muted">by ${who(e.origin)}</span></span><span class="small muted">${e.hops ? `${e.hops} hop${e.hops > 1 ? "s" : ""}` : "created here"}</span></div>`).join("") || '<div class="empty">Empty.</div>'}</div></div></div>`;
 };
 
-/* ====================================================================== SECURITY */
+/* ================================================================== SECURITY */
 VIEWS.security = async (el) => {
   const s = await api("/api/security");
-  el.innerHTML = head("Security", "Ed25519 device identities, admin-signed membership, encrypted links, signed events, replay and equivocation detection.") + `
-    <div class="grid g2"><div class="card"><h3>This device</h3><dl class="kv"><dt>Fingerprint</dt><dd class="mono" style="font-size:15px;color:var(--teal)">${esc(s.fingerprint)}</dd><dt>Node id</dt><dd class="mono">${esc(s.node_id)}</dd><dt>Role</dt><dd>${esc(prettyType(s.role))}</dd><dt>Group</dt><dd>${esc(s.group.name)}</dd></dl>
-      <p class="hint">Compare fingerprints out of band (read aloud or by QR) when enrolling devices.</p>
-      <h3 style="margin-top:20px">Ingest results</h3><div class="chips"><span class="badge b-green">new ${s.ingest.new}</span><span class="badge b-muted">duplicate ${s.ingest.duplicate}</span><span class="badge b-amber">pending ${s.ingest.pending}</span>${Object.entries(s.ingest.rejected).map(([k, v]) => `<span class="badge b-red">${esc(k)} ${v}</span>`).join("")}</div></div>
-      <div class="card flush"><h3>Group members</h3><table><tbody>${s.members.map((m) => `<tr><td style="padding-left:20px"><b>${esc(m.display_name)}</b><div class="mono muted">${short(m.node_id)}</div></td><td>${esc(prettyType(m.role))}</td><td style="padding-right:20px">${m.revoked ? `<span class="badge b-red">revoked · seq ≤ ${m.max_valid_seq} valid</span>` : '<span class="badge b-green">active</span>'}</td></tr>`).join("")}</tbody></table></div></div>
-    <div class="grid g2" style="margin-top:16px"><div class="card"><h3>Security alerts</h3>${s.alerts.map((a) => `<div class="errbox small"><b>${esc(a.kind)}</b> · ${esc(a.detail)} <span class="muted">${age(a.at)}</span></div>`).join("") || '<div class="okbox">No alerts.</div>'}
-      <h3 style="margin-top:20px">Quarantined input</h3>${s.quarantine.slice(0, 15).map((q) => `<div class="small" style="margin:4px 0"><span class="badge b-red">${esc(q.reason)}</span> <span class="mono muted">${short(q.peer_id)} · ${age(q.ts)}</span></div>`).join("") || '<div class="muted small">Empty.</div>'}</div>
-      <div class="card"><h3>Audit log</h3><div class="feed" style="max-height:420px">${s.audit.map((a) => `<div><span class="t">${new Date(a.ts).toLocaleTimeString()}</span><span class="badge ${a.severity === "critical" ? "b-red" : a.severity === "warning" ? "b-amber" : "b-muted"}">${esc(a.kind)}</span><span class="mono muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(JSON.stringify(a.detail).slice(0, 120))}</span></div>`).join("")}</div></div></div>`;
+  el.innerHTML = head("Security", "Every event is signed by its device. Links are encrypted. Only approved devices can join.") + `
+    <div class="grid g2"><div class="card"><h3>This device</h3><div class="fp">${esc(s.fingerprint)}</div><dl class="kv" style="margin-top:12px"><dt>Role</dt><dd>${esc(pretty(s.role))}</dd><dt>Group</dt><dd>${esc(s.group.name)}</dd><dt>Device id</dt><dd class="mono">${esc(s.node_id)}</dd></dl>
+      <h3 style="margin-top:18px">Incoming events</h3><div class="chips"><span class="badge b-green">accepted ${s.ingest.new}</span><span class="badge b-muted">duplicate ${s.ingest.duplicate}</span><span class="badge b-amber">waiting for author ${s.ingest.pending}</span>${Object.entries(s.ingest.rejected).map(([k, v]) => `<span class="badge b-red">${esc(pretty(k))} ${v}</span>`).join("")}</div></div>
+      <div class="card"><h3>Alerts</h3>${s.alerts.map((a) => `<div class="note err small"><b>${esc(pretty(a.kind))}</b> · ${esc(a.detail)} <span class="muted">${age(a.at)}</span></div>`).join("") || '<div class="note ok">No security alerts.</div>'}</div></div>
+    <div class="card" style="margin-top:16px"><h3>Audit log</h3><div class="feed" style="max-height:420px;overflow:auto">${s.audit.map((a) => `<div><span class="t">${new Date(a.ts).toLocaleTimeString()}</span><span class="badge ${a.severity === "critical" ? "b-red" : a.severity === "warning" ? "b-amber" : "b-muted"}">${esc(pretty(a.kind))}</span><span class="mono muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(JSON.stringify(a.detail).slice(0, 120))}</span></div>`).join("")}</div></div>`;
 };
 
-/* ====================================================================== BENCHMARKS */
-VIEWS.benchmarks = async (el) => {
-  const b = await api("/api/benchmarks");
-  const flat = (o, p = "") => Object.entries(o || {}).flatMap(([k, v]) => v && typeof v === "object" && !Array.isArray(v) ? flat(v, p + k + " · ") : [[p + k, Array.isArray(v) ? v.join(", ") : v]]);
-  el.innerHTML = head("Benchmarks", "Measured by benchmarks/run_all.py on this machine. Nothing here is typed in by hand.") +
-    (b.results.length ? `<div class="grid g2">${b.results.map((r) => { const rows = flat(r.results).slice(0, 14);
-      return `<div class="card"><div class="chips" style="margin-bottom:6px"><h2 style="margin:0">${esc(r.title || r.name)}</h2><span class="badge ${r.kind && r.kind.includes("simulat") ? "b-amber" : "b-teal"}">${esc((r.kind || "").split(" - ")[0])}</span></div>
-      <p class="small muted">${esc(r.notes || "")}</p><table class="cmp"><tbody>${rows.map(([k, v]) => `<tr><td>${esc(prettyType(k))}</td><td>${esc(typeof v === "number" ? +v.toFixed(3) : v)}</td></tr>`).join("")}</tbody></table>
-      <details class="small"><summary>raw JSON</summary><pre>${esc(JSON.stringify(r.results, null, 2))}</pre></details></div>`; }).join("")}</div>`
-      : `<div class="warnbox">No benchmark results found. Run <span class="mono">python benchmarks/run_all.py</span>.</div>`);
+/* ================================================================== VISION */
+VIEWS.vision = async (el) => {
+  const v = await api("/api/vision");
+  el.innerHTML = head("Edge Vision", "Person detection runs on this device. Only counts and boxes are shared, never the photo.") + `
+    <div class="grid g2"><div class="card"><h3>Model</h3>${v.available ? `<div class="note ok">${esc(v.model_id)} ${esc(v.model_version)} · ${esc(v.provider)}</div>` : `<div class="note warn">No detection model loaded on this device. Start with <span class="mono">NEXUS_MODEL=/path/model.onnx</span>. Reporting works without it.</div>`}
+      <dl class="kv small" style="margin-top:12px"><dt>Classes</dt><dd>${esc((v.classes || []).join(", ") || "—")}</dd><dt>Runs</dt><dd>${esc(v.inferences ?? 0)}</dd><dt>Latency</dt><dd>${esc(v.p50_ms ?? "—")} ms median</dd></dl></div>
+      <div class="card"><h3>Analyse a photo</h3><form id="visForm" class="form"><input type="file" name="file" accept="image/*" required ${v.available ? "" : "disabled"}>
+        <label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="publish" value="true" style="width:auto;min-height:0"> Share the detection as a signed observation</label>
+        <div class="ferr"></div><button class="btn primary" ${v.available ? "" : "disabled"}>Run on this device</button></form><canvas id="visCanvas" style="max-width:100%;margin-top:12px;border-radius:10px"></canvas><div id="visOut" class="small"></div></div></div>`;
+  const form = $("#visForm");
+  onSubmit(form, async () => { const fd = new FormData(form); const file = fd.get("file"); if (!fd.get("publish")) fd.set("publish", "false");
+    const c = S.map.loc || MAPDATA?.incidents[0]?.location; if (c) { fd.set("lat", c.lat); fd.set("lon", c.lon); }
+    const r = await post("/api/vision/detect", fd), res = r.result, img = new Image();
+    img.onload = () => { const cv = $("#visCanvas"); cv.width = img.width; cv.height = img.height; const g = cv.getContext("2d"); g.drawImage(img, 0, 0); g.lineWidth = Math.max(2, img.width / 300); g.font = `${Math.max(12, img.width / 50)}px sans-serif`;
+      res.detections.forEach((d) => { g.strokeStyle = g.fillStyle = "#2ee6c5"; g.strokeRect(d.box[0], d.box[1], d.box[2] - d.box[0], d.box[3] - d.box[1]); g.fillText(`${d.class} ${(d.confidence * 100).toFixed(0)}%`, d.box[0] + 3, d.box[1] + 16); }); };
+    img.src = URL.createObjectURL(file);
+    $("#visOut").textContent = `${res.detections.length} detection(s) in ${res.latency_ms} ms${r.published_event_id ? " · shared" : ""}`; });
 };
 
-/* ====================================================================== SETTINGS */
+/* ================================================================== SETTINGS */
 VIEWS.settings = async (el) => {
-  el.innerHTML = head("Settings", "Preferences for this dashboard and this device.") + `
+  el.innerHTML = head("Settings", "Preferences for this dashboard.") + `
     <div class="grid g2"><div class="card"><h3>Appearance</h3><div class="chips"><button class="btn" data-theme="dark">Dark</button><button class="btn" data-theme="light">Light</button></div>
-      <h3 style="margin-top:20px">API token</h3><p class="small muted">Only needed when the node runs with NEXUS_API_TOKEN.</p><div class="chips"><input class="inp" id="tok" type="password" value="${esc(S.token)}"><button class="btn" id="tokSave">Save</button></div></div>
-      <div class="card"><h3>Data</h3><p class="small">Export a redacted log (coordinates rounded to ~1 km, free text removed).</p><button class="btn" id="exp">Download redacted export</button>
-      <h3 style="margin-top:20px">Safety</h3><p class="small" style="color:var(--text2)">NEXUS supports human-supervised coordination. It does not replace emergency services, diagnose, rank lives, or guarantee safe routes.</p></div></div>`;
-  el.querySelectorAll("[data-theme]").forEach((b) => b.addEventListener("click", () => setTheme(b.dataset.theme)));
-  $("#tokSave").addEventListener("click", () => { S.token = $("#tok").value; localStorage.setItem("nexus.token", S.token); toast("Saved"); refreshStatus(); });
-  $("#exp").addEventListener("click", async () => { const d = await api("/api/export"); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], { type: "application/json" })); a.download = "nexus-redacted-export.json"; a.click(); });
+      <h3 style="margin-top:20px">API token</h3><p class="small muted">Only needed when this node's API is opened beyond this computer (NEXUS_API_TOKEN).</p><form class="chips" id="tokForm"><input class="inp" name="tok" type="password" value="${esc(S.token)}" style="flex:1;width:auto"><button class="btn">Save</button></form></div>
+      <div class="card"><h3>Data</h3><p class="small">Download this device's event log with locations rounded to ~1 km and free text removed.</p><button class="btn" id="exp">Download redacted log</button>
+      <h3 style="margin-top:20px">About</h3><p class="small" style="color:var(--text2)">NEXUS supports human-supervised coordination when networks fail. It does not replace emergency services, and routes are never guaranteed safe.</p></div></div>`;
+  $$("[data-theme]", el).forEach((b) => b.addEventListener("click", () => { setTheme(b.dataset.theme); flash("Theme changed"); }));
+  onSubmit($("#tokForm"), async (v) => { S.token = v.tok; localStorage.setItem("nexus.token", S.token); flash("Token saved"); refreshStatus(); });
+  $("#exp").addEventListener("click", async () => { const d = await api("/api/export"); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], { type: "application/json" })); a.download = "nexus-log-redacted.json"; a.click(); });
 };
-function setTheme(t) { localStorage.setItem("nexus.theme", t); document.documentElement.className = t === "light" ? "light" : ""; if (S.view === "map") render(); }
+function setTheme(t) { localStorage.setItem("nexus.theme", t); document.documentElement.className = t === "light" ? "light" : ""; }
 
-/* ====================================================================== REPORT DIALOG */
-function openReport(lat, lon) {
-  const f = $("#reportForm"); f.reset();
-  f.lat.value = (lat ?? 12.98).toFixed(5); f.lon.value = (lon ?? 80.22).toFixed(5);
-  if (lat != null) f.location_source.value = "manual";
-  $("#reportDialog").showModal(); f.title.focus();
-}
-$("#quickReportBtn").addEventListener("click", () => openReport());
-$("#reportForm").addEventListener("submit", async (e) => {
-  if (e.submitter && e.submitter.value === "cancel") return;
-  e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
-  const body = { category: f.category, title: f.title, description: f.description || "", lat: +f.lat, lon: +f.lon, accuracy_m: +f.accuracy_m || 30, location_source: f.location_source,
-    severity: +f.severity, people_affected: f.people_affected ? +f.people_affected : null, needs: f.need ? [{ resource_type: f.need, units: f.need === "first_aid_kit" ? 2 : 1 }] : [] };
-  try { const r = await post("/api/reports", body); $("#reportDialog").close();
-    toast(S.status.connected_peers.length ? "Signed and sent to peers" : "Saved locally; will send when a peer is in range");
-    openIncident(r.event_id); } catch (err) { toast(err.message, true); }
-});
-
-/* ====================================================================== boot */
+/* ================================================================== boot */
 setTheme(localStorage.getItem("nexus.theme") || "dark");
 (async () => {
-  await refreshStatus();
-  try { const c = await api("/api/demo/cluster"); S.cluster = c.nodes || []; } catch { S.cluster = []; }
-  const view = S.cluster.length > 1 ? "demo" : "overview";
-  if (S.cluster.length > 1) $("#navDemo").hidden = false;
-  go(view); connectWS(); setInterval(refreshStatus, 5000);
+  await refreshStatus(); await refreshNames();
+  go("map"); connectWS(); setInterval(refreshStatus, 5000);
 })();

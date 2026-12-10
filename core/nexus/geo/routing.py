@@ -43,6 +43,7 @@ class Segment:
     name: str = ""
     flood_prone: bool = False
     road_class: str = "street"
+    geom: list | None = None  # [[lat, lon], ...] real road shape (OSM), endpoints included
 
 
 @dataclass
@@ -64,9 +65,12 @@ class RouteResult:
 
 
 class RoadGraph:
-    def __init__(self, nodes: dict[str, tuple[float, float]], segments: list[Segment], name: str = "", license: str = ""):
+    def __init__(self, nodes: dict[str, tuple[float, float]], segments: list[Segment], name: str = "", license: str = "",
+                 water: list | None = None, synthetic: bool = False):
         self.name = name
         self.license = license
+        self.water = water or []
+        self.synthetic = synthetic
         self.nodes = nodes
         self.segments = {s.segment_id: s for s in segments}
         self.adj: dict[str, list[tuple[str, Segment]]] = {n: [] for n in nodes}
@@ -81,8 +85,8 @@ class RoadGraph:
         for s in d["segments"]:
             (la, lo), (lb, lob) = nodes[s["a"]], nodes[s["b"]]
             segs.append(Segment(s["id"], s["a"], s["b"], s.get("length_m") or haversine_m(la, lo, lb, lob),
-                                s.get("name", ""), s.get("flood_prone", False), s.get("class", "street")))
-        return cls(nodes, segs, d.get("name", ""), d.get("license", ""))
+                                s.get("name", ""), s.get("flood_prone", False), s.get("class", "street"), s.get("geom")))
+        return cls(nodes, segs, d.get("name", ""), d.get("license", ""), d.get("water"), bool(d.get("synthetic", False)))
 
     @classmethod
     def load(cls, path: str | Path) -> "RoadGraph":

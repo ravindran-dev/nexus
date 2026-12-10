@@ -38,6 +38,6 @@ for c in range(COLS):
 out = {"name": "Operation Chennai Flood - SYNTHETIC road grid", "synthetic": True,
        "license": "CC0-1.0 (programmatically generated; not derived from any map provider)",
        "nodes": nodes, "segments": segments}
-path = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[2] / "core/nexus/data/chennai_synthetic_roads.json")
+path = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[2] / "core/nexus/data/testgrid_roads.json")
 path.write_text(json.dumps(out, indent=1))
 print(f"wrote {len(nodes)} nodes, {len(segments)} segments -> {path}")

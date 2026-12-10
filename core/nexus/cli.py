@@ -5,7 +5,8 @@
   nexus enroll      --data <admin dir> --pubkey HEX --role R --name NAME   (admin only)
   nexus node        --data <dir> [--port 47800] [--api-port 8080] [--peer host:port ...]
                     [--discovery] [--mdns] [--host 0.0.0.0] [--api-host 127.0.0.1]
-  nexus demo        [--base ./demo-data] [--seed-scenario]   4 local nodes, real TCP, APIs on 8081-8084
+  nexus up          [--name N] [--join CODE]                 run this device (creates a group, or joins one)
+  nexus demo        [--base ./demo-data] [--reset]           4 local enrolled nodes on one machine, APIs on 8081-8084
   nexus schemas     --out docs/schemas                        export payload JSON Schemas
 """
 from __future__ import annotations
@@ -61,12 +62,12 @@ def cmd_enroll(a) -> None:
     print(f"membership granted: event {env.event_id} (propagates to peers on next sync)")
 
 
-async def _serve(nodes_and_ports, log_level="warning", cluster=None):
+async def _serve(nodes_and_ports, log_level="warning"):
     import uvicorn
     from .gateway.app import create_app
     servers = []
     for node, host, port in nodes_and_ports:
-        cfg = uvicorn.Config(create_app(node, cluster=cluster), host=host, port=port, log_level=log_level, lifespan="off")
+        cfg = uvicorn.Config(create_app(node), host=host, port=port, log_level=log_level, lifespan="off")
         servers.append(uvicorn.Server(cfg))
     await asyncio.gather(*(s.serve() for s in servers))
 
@@ -92,6 +93,85 @@ def cmd_node(a) -> None:
     asyncio.run(main())
 
 
+def _default_data_dir() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "nexus"
+
+
+def cmd_up(a) -> None:
+    """Run this device as a real NEXUS node: create a group (this device becomes its
+    administrator) or join one with a join code. LAN discovery is on; the dashboard is
+    served on loopback only."""
+    import socket
+    import uuid
+    from .agents.registry import attach
+    from .intelligence.perception import OnnxDetector
+    from .joincode import JoinCodeError, parse
+    from .networking.transports import TcpTransport
+    from .node import NexusNode
+    from .security.identity import Identity
+    from .security.membership import GroupConfig
+
+    data = Path(a.data).expanduser()
+    data.mkdir(parents=True, exist_ok=True)
+    cfg_path = data / "node.json"
+    cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+    if a.name:
+        cfg["display_name"] = a.name
+    cfg.setdefault("display_name", socket.gethostname())
+    if a.role:
+        cfg["requested_role"] = a.role
+    pw = os.environ.get("NEXUS_KEY_PASSPHRASE")
+    ident = Identity.load_or_create(data / "identity.pem", pw.encode() if pw else None)
+
+    group_path = data / "group.json"
+    if a.join:
+        try:
+            group, addrs = parse(a.join)
+        except JoinCodeError as exc:
+            sys.exit(str(exc))
+        if group_path.exists() and GroupConfig.load(group_path).group_id != group.group_id:
+            sys.exit(f"{data} already belongs to another group. Use a different --data directory.")
+        group.save(group_path)
+        cfg["peers"] = sorted(set(cfg.get("peers", [])) | set(addrs))
+    elif not group_path.exists():
+        group = GroupConfig(uuid.uuid4().hex[:16], a.group or "NEXUS Response Group", ident.public_key_hex, (a.name or "Group administrator")[:80])
+        group.save(group_path)
+        print(f"Created group '{group.name}'. This device is its administrator.")
+    group = GroupConfig.load(group_path)
+    cfg_path.write_text(json.dumps(cfg, indent=2))
+
+    busy = _busy_ports([a.port], "0.0.0.0") + _busy_ports([a.api_port])
+    if busy:
+        sys.exit(f"Ports already in use: {', '.join(map(str, busy))}. Is NEXUS already running? Or use --port / --api-port.")
+
+    node = NexusNode.open(data, group, cfg["display_name"], pw.encode() if pw else None, demo_mode=False,
+                          requested_role=cfg.get("requested_role", "rescue_volunteer"))
+    node.detector = OnnxDetector.from_env()
+    attach(node)
+
+    async def main():
+        await node.start([TcpTransport(node, "0.0.0.0", a.port)], discovery=True)
+        for p in cfg.get("peers", []):
+            node.add_static_peer(p)
+        role = node.replica.role
+        print(f"NEXUS · {node.config.display_name} · group '{group.name}'")
+        print(f"  role        {role or 'not enrolled yet: waiting for the administrator to approve this device'}")
+        print(f"  fingerprint {ident.fingerprint}")
+        print(f"  mesh        tcp://0.0.0.0:{a.port}  (LAN discovery on)")
+        print(f"  dashboard   http://127.0.0.1:{a.api_port}")
+        if node.is_admin:
+            print(f"  join code   {node.join_code()}")
+        try:
+            await _serve([(node, "127.0.0.1", a.api_port)], "info" if a.verbose else "warning")
+        finally:
+            await node.stop()
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+
+
 def _busy_ports(ports: list[int], host: str = "127.0.0.1") -> list[int]:
     import socket
     busy = []
@@ -107,7 +187,7 @@ def _busy_ports(ports: list[int], host: str = "127.0.0.1") -> list[int]:
 
 def cmd_demo(a) -> None:
     from .networking.transports import TcpTransport
-    from .scenario import ScenarioRunner, bootstrap_group, save_bootstrap
+    from .scenario import bootstrap_group, save_bootstrap
     busy = _busy_ports([a.port + i for i in range(4)] + [a.api_port + i for i in range(4)])
     if busy:
         sys.exit(f"Ports already in use: {', '.join(map(str, busy))}. Another NEXUS demo is probably still running.\n"
@@ -117,9 +197,6 @@ def cmd_demo(a) -> None:
         shutil.rmtree(base)
     if not (base / "nodeA" / "group.json").exists():
         save_bootstrap(bootstrap_group(), base)
-        fresh = True
-    else:
-        fresh = False
     nodes = [_load_node(base / f"node{c}") for c in "ABCD"]
 
     async def main():
@@ -128,15 +205,10 @@ def cmd_demo(a) -> None:
         # Chain topology A-B-C-D (A and D are never directly connected: multi-hop relay)
         for i in range(3):
             nodes[i].add_static_peer(f"127.0.0.1:{a.port + i + 1}")
-        if fresh and a.seed_scenario:
-            ScenarioRunner(nodes, nodes[0].road_graph, int(time.time() * 1000)).resources()
-        print("NEXUS demo - Operation Chennai Flood (SYNTHETIC). Topology A-B-C-D over localhost TCP.")
+        print("NEXUS - 4 local nodes, topology A-B-C-D over localhost TCP (A and D only meet through relays).")
         for i, n in enumerate(nodes):
             print(f"  {n.config.display_name:<24} role={n.replica.role:<22} dashboard http://127.0.0.1:{a.api_port + i}")
-        print("Locally hosted test nodes. This demonstrates protocol behaviour, NOT physical radio networking.")
-        cluster = [{"label": c, "name": n.config.display_name, "url": f"http://127.0.0.1:{a.api_port + i}"}
-                   for i, (c, n) in enumerate(zip("ABCD", nodes))]
-        await _serve([(n, "127.0.0.1", a.api_port + i) for i, n in enumerate(nodes)], cluster=cluster)
+        await _serve([(n, "127.0.0.1", a.api_port + i) for i, n in enumerate(nodes)])
 
     try:
         asyncio.run(main())
@@ -157,6 +229,16 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="nexus", description="NEXUS offline-first disaster coordination node")
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
+    u = sub.add_parser("up", help="run this device as a NEXUS node (create a group, or --join one)")
+    u.add_argument("--data", default=str(_default_data_dir()))
+    u.add_argument("--name", help="how this device appears to others")
+    u.add_argument("--group", help="name for a new group")
+    u.add_argument("--join", metavar="CODE", help="join code from the administrator's dashboard")
+    u.add_argument("--role", choices=["civilian_reporter", "rescue_volunteer", "authorized_responder", "incident_coordinator", "observer"],
+                   help="role to request when joining")
+    u.add_argument("--port", type=int, default=47800)
+    u.add_argument("--api-port", type=int, default=8080)
+    u.set_defaults(fn=cmd_up)
     g = sub.add_parser("group").add_subparsers(dest="sub", required=True).add_parser("init")
     g.add_argument("--out", default="nexus-data")
     g.add_argument("--devices", type=int, default=4)
@@ -184,7 +266,6 @@ def main(argv=None) -> None:
     d.add_argument("--base", default="demo-data")
     d.add_argument("--port", type=int, default=47801)
     d.add_argument("--api-port", type=int, default=8081)
-    d.add_argument("--seed-scenario", action="store_true", help="advertise the synthetic resources on first start")
     d.add_argument("--discovery", action="store_true")
     d.add_argument("--reset", action="store_true")
     d.set_defaults(fn=cmd_demo)

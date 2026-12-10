@@ -33,7 +33,7 @@ OUT = ROOT / "benchmarks" / "results"
 from nexus.geo.routing import haversine_m  # noqa: E402
 from nexus.intelligence.verification import Report, VerificationEngine  # noqa: E402
 from nexus.networking.transports import TcpTransport  # noqa: E402
-from nexus.node import load_default_roads  # noqa: E402
+from nexus.scenario import load_test_grid as load_default_roads  # noqa: E402
 from nexus.optimization.allocator import Allocator  # noqa: E402
 from nexus.protocol.envelope import EventType as E, build_envelope  # noqa: E402
 from nexus.scenario import bootstrap_group, grid_loc, make_node, random_incident_payload  # noqa: E402

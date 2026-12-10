@@ -4,7 +4,7 @@ import time
 
 from nexus.geo.routing import RoadGraph
 from nexus.intelligence.verification import Report, VerificationEngine, reports_from_state
-from nexus.node import load_default_roads
+from nexus.scenario import load_test_grid as load_default_roads
 from nexus.optimization.allocator import Allocator
 from nexus.protocol.envelope import EventType as E
 from nexus.scenario import ScenarioRunner, grid_loc, random_incident_payload

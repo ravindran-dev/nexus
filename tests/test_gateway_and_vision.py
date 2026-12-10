@@ -47,7 +47,7 @@ def test_detector_pipeline_nms_scaling_and_metadata(detector):
     d = bright.detections[0]
     assert d.cls == "person" and 0.55 < d.confidence < 1
     assert d.box[2] <= 128 and d.box[3] <= 96   # rescaled to original image size
-    obs = detection_to_observation(bright, grid_loc(__import__("nexus.node", fromlist=["x"]).load_default_roads(), "n13"))
+    obs = detection_to_observation(bright, grid_loc(__import__("nexus.scenario", fromlist=["x"]).load_test_grid(), "n13"))
     assert obs["source_type"] == "model" and obs["detection"]["confidence_permille"] == round(d.confidence * 1000)
     assert obs["evidence_ref"].startswith("sha256:") and "image" not in obs   # metadata only
     assert detector.info()["p50_ms"] is not None

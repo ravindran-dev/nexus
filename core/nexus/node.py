@@ -43,6 +43,8 @@ class NodeConfig:
     reconnect_min_s: float = 0.5
     reconnect_max_s: float = 15.0
     demo_mode: bool = True
+    accept_joins: bool = True          # admin only: let unenrolled devices ask to join
+    requested_role: str = "rescue_volunteer"  # what this device asks for when it is not enrolled
     verification: VerificationConfig = field(default_factory=VerificationConfig)
 
 
@@ -73,6 +75,8 @@ class NexusNode:
         self._backoff: dict[str, float] = {}
         self._state_cache: tuple[int, GraphState] | None = None
         self.change_listeners: list[Callable[[dict], None]] = []
+        self.join_requests: dict[str, dict] = {}  # admin: pending requests by node id
+        self.join_state: str = ""                 # unenrolled device: "", "pending", "rejected"
         self.agents = None  # set by agents.registry.attach()
         self.detector = None
 
@@ -176,12 +180,84 @@ class NexusNode:
             self.replica.ingest(peer.cert, peer.node_id)  # admin-signed cert carried in HELLO
         pub = self.replica.membership.public_key(peer.node_id)
         if pub is None:
+            if self.is_admin and self.config.accept_joins and len(self.join_requests) < 100:
+                return True, "join"  # restricted session: nothing is shared until approval
             return False, "not an enrolled member of this group"
         if pub != peer.public_key:
             return False, "public key does not match enrolled certificate"
         if peer.node_id in self.replica.membership.revoked:
             return False, "membership revoked"
         return True, "ok"
+
+    # ------------------------------------------------------------------ joining
+    @property
+    def is_admin(self) -> bool:
+        return self.node_id == self.group.admin_node_id
+
+    def register_join_request(self, session) -> None:
+        pid = session.peer_id
+        req = self.join_requests.get(pid, {})
+        req.update(node_id=pid, public_key=session.link.peer.public_key, fingerprint=fingerprint(session.link.peer.public_key),
+                   address=session.address, connected=True, at=req.get("at", _ms()))
+        req.setdefault("display_name", "")
+        req.setdefault("requested_role", "rescue_volunteer")
+        req.setdefault("platform", "")
+        self.join_requests[pid] = req
+        self.store.audit("join_requested", peer=pid, address=session.address)
+        asyncio.create_task(self._send_join_status(session, "pending"))
+        self._emit({"kind": "join", "peer": pid, "state": "pending"})
+
+    def update_join_request(self, pid: str, msg: dict) -> None:
+        req = self.join_requests.get(pid)
+        if req is None:
+            return
+        from .security.roles import Role
+        role = msg.get("requested_role")
+        req.update(display_name=str(msg.get("display_name", ""))[:80], platform=str(msg.get("platform", ""))[:20],
+                   requested_role=role if role in Role._value2member_map_ and role != "administrator" else "rescue_volunteer")
+        self._emit({"kind": "join", "peer": pid, "state": "pending"})
+
+    @staticmethod
+    async def _send_join_status(session, state: str) -> None:
+        from .protocol.envelope import LinkMessage as L
+        try:
+            await session.link.send({"t": L.JOIN_STATUS.value, "state": state})
+        except Exception:
+            pass
+
+    async def approve_join(self, node_id: str, role: str, display_name: str) -> Envelope:
+        req = self.join_requests.get(node_id)
+        if req is None:
+            raise KeyError("no pending join request from this device")
+        if role == "administrator":
+            raise PermissionError("the administrator role cannot be granted")
+        env = self.replica.grant_membership(req["public_key"], role, display_name or req["display_name"] or node_id[:8])
+        del self.join_requests[node_id]
+        s = self.sessions.get(node_id)
+        if s and s.joining:
+            await s.upgrade()
+        self._emit({"kind": "join", "peer": node_id, "state": "approved"})
+        return env
+
+    async def reject_join(self, node_id: str) -> None:
+        self.join_requests.pop(node_id, None)
+        s = self.sessions.get(node_id)
+        if s:
+            await self._send_join_status(s, "rejected")
+            await s.close("join rejected")
+        self.block_peer(node_id, seconds=600, reason="join rejected")
+        self._emit({"kind": "join", "peer": node_id, "state": "rejected"})
+
+    def join_code(self) -> str:
+        """Everything a new device needs to find and verify this group: group id and name,
+        the admin public key (trust anchor), and this device's reachable addresses."""
+        import base64
+        from .networking.transports import local_ipv4s
+        port = next((t.port for t in self.transports if t.name == "tcp"), None)
+        addrs = [f"{ip}:{port}" for ip in local_ipv4s()] if port else []
+        raw = json.dumps({"v": 1, "g": self.group.group_id, "n": self.group.name, "k": self.group.admin_public_key, "an": self.group.admin_name,
+                          "a": addrs}, separators=(",", ":")).encode()
+        return "NEXUS1:" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
     def own_cert(self) -> dict | None:
         for env in self.store.events("applied", [E.MEMBERSHIP_GRANTED.value]):
@@ -379,6 +455,7 @@ class NexusNode:
             "discovery": [type(d).__name__ for d in self.discovery], "metrics": dict(self.metrics),
             "ingest": self.replica.stats.to_dict(), "digest": self.digest(), "demo_mode": self.config.demo_mode,
             "partitioned": self.link_policy is not None, "road_map": self.road_graph.name if self.road_graph else None,
+            "is_admin": self.is_admin, "join_state": self.join_state, "pending_joins": len(self.join_requests),
         }
 
     def sessions_info(self) -> list[dict]:
@@ -388,5 +465,6 @@ class NexusNode:
 
 
 def load_default_roads() -> RoadGraph | None:
-    p = DATA_DIR / "chennai_synthetic_roads.json"
+    """Real road network (OpenStreetMap, ODbL) for the deployment area."""
+    p = DATA_DIR / "velachery_roads.json"
     return RoadGraph.load(p) if p.exists() else None

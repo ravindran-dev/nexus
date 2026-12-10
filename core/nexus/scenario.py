@@ -206,11 +206,17 @@ def random_incident_payload(graph: RoadGraph, rng: random.Random, now_ms: int) -
             "evidence_refs": [], "synthetic": True}
 
 
+def load_test_grid() -> RoadGraph:
+    """Deterministic grid used ONLY by tests and benchmarks (stable node ids n00..n57)."""
+    from .node import DATA_DIR
+    return RoadGraph.load(DATA_DIR / "testgrid_roads.json")
+
+
 def make_node(b: Bootstrap, index: int, store: EventStore | None = None, graph: RoadGraph | None | str = "default"):
     """Create an enrolled NexusNode for device ``index`` of a bootstrap."""
-    from .node import NexusNode, NodeConfig, load_default_roads
+    from .node import NexusNode, NodeConfig
     if graph == "default":
-        graph = load_default_roads()
+        graph = load_test_grid()
     node = NexusNode(b.identities[index], b.group, store or EventStore(":memory:"),
                      NodeConfig(display_name=b.names[index]), graph)
     for ev in b.membership_events:
