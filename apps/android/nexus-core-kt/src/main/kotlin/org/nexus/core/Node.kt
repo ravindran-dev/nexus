@@ -1,0 +1,233 @@
+package org.nexus.core
+
+import java.io.File
+import java.net.DatagramPacket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+data class NodeConfig(val displayName: String, val platform: String = "android", val requestedRole: String = "rescue_volunteer",
+                      val port: Int = 47800, val discovery: Boolean = true)
+
+/**
+ * A full NEXUS node: durable log, ingest, encrypted TCP links, anti-entropy sync, LAN discovery.
+ * Wire-compatible with the Python node, so phones mesh with laptops and with each other.
+ */
+class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfig, dataDir: File?, staticPeers: List<String> = emptyList()) {
+    val log = EventLog(dataDir?.let { File(it, "events.jsonl") })
+    val replica = Replica(log, identity, group)
+    val nodeId get() = identity.nodeId
+    private val sessions = ConcurrentHashMap<String, Session>()
+    private val known = ConcurrentHashMap<String, String>()          // address -> node id (or "" when unknown)
+    private val nextTry = ConcurrentHashMap<String, Long>()
+    private val backoff = ConcurrentHashMap<String, Long>()
+    private val dialing = ConcurrentHashMap.newKeySet<String>()
+    private val blocked = ConcurrentHashMap<String, Long>()
+    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "nexus-io").apply { isDaemon = true } }
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    @Volatile var joinState: String = if (replica.role == null) "pending" else "approved"; private set
+    @Volatile private var running = false
+    private var server: ServerSocket? = null
+    private var mcast: MulticastSocket? = null
+    @Volatile var lastError: String? = null; private set
+    @Volatile private var graphCache: GraphState? = null
+    private val version = java.util.concurrent.atomic.AtomicLong()
+    /** Recent link failures (time, address/peer, reason) for the Devices screen and diagnostics. */
+    val linkErrors = java.util.concurrent.ConcurrentLinkedDeque<String>()
+    private fun noteError(where: String, why: String?) {
+        lastError = "$where: $why"
+        linkErrors.addFirst("${System.currentTimeMillis() % 100000} $where: $why"); while (linkErrors.size > 20) linkErrors.pollLast()
+    }
+
+    init {
+        staticPeers.forEach { known[it] = "" }
+        replica.listeners += { e, _ ->
+            version.incrementAndGet(); graphCache = null
+            // A new or changed membership can make a previously refused peer valid: redial at once.
+            if (e.type.startsWith("MEMBERSHIP")) { nextTry.clear(); backoff.clear() }
+            sessions.values.forEach { s -> s.push(e) }; changed()
+        }
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+    fun start() {
+        if (running) return
+        running = true
+        pool.execute { serve() }
+        pool.execute { dialLoop() }
+        if (config.discovery) { pool.execute { beaconRx() }; pool.execute { beaconTx() } }
+    }
+
+    fun stop() {
+        running = false
+        sessions.values.forEach { it.close("node stopping") }
+        runCatching { server?.close() }; runCatching { mcast?.close() }
+        pool.shutdownNow()
+    }
+
+    fun onChange(f: () -> Unit) { listeners += f }
+    fun changed() { listeners.forEach { runCatching { it() } } }
+    fun setJoinState(s: String) { joinState = s; changed() }
+    fun sessionCount() = sessions.size
+    fun peers(): List<Session> = sessions.values.sortedBy { it.started }
+    fun block(peer: String, ms: Long) { blocked[peer] = System.currentTimeMillis() + ms }
+    /** State fold, cached until the next event. A fold that raced with a new event is returned but not cached. */
+    fun graph(): GraphState {
+        graphCache?.let { return it }
+        val v = version.get()
+        val g = GraphState.build(group, log.events("applied"))
+        if (version.get() == v) graphCache = g
+        return g
+    }
+
+    fun ownCert(): Map<String, Any?>? = log.events("applied", setOf("MEMBERSHIP_GRANTED")).lastOrNull { it.payload["node_id"] == nodeId }?.wire()
+
+    fun addPeer(address: String) { known.putIfAbsent(address.trim(), ""); nextTry.remove(address.trim()) }
+
+    fun sessionClosed(s: Session, reason: String) {
+        sessions.remove(s.peerId, s)
+        noteError(s.peerId.take(8), "closed: $reason")
+        changed()
+    }
+
+    // ------------------------------------------------------------------ authorization
+    private fun authorize(p: PeerInfo): String? {
+        if ((blocked[p.nodeId] ?: 0) > System.currentTimeMillis()) return "blocked"
+        if (sessions.containsKey(p.nodeId)) return "already connected"
+        val m = replica.membership
+        if (p.cert != null && m.publicKey(p.nodeId) == null) replica.ingest(p.cert, p.nodeId) // admin-signed cert carried in HELLO
+        val pub = replica.membership.publicKey(p.nodeId) ?: return "not an enrolled member of this group"
+        if (pub != p.publicKey) return "public key does not match enrolled certificate"
+        if (p.nodeId in replica.membership.revoked) return "membership revoked"
+        return null
+    }
+
+    private fun caps() = mapOf("name" to config.displayName, "platform" to config.platform, "v" to "android-1.0")
+
+    private fun attach(socket: Socket, initiator: Boolean, address: String?) {
+        val link = try {
+            SecureLink.handshake(socket, identity, group.groupId, initiator, ownCert(), caps(), ::authorize)
+        } catch (e: Exception) { runCatching { socket.close() }; noteError(address ?: "inbound ${socket.inetAddress.hostAddress}", e.message); throw e }
+        val s = Session(this, link, address)
+        if (sessions.putIfAbsent(s.peerId, s) != null) { noteError(s.peerId.take(8), "duplicate link dropped"); link.close(); return }
+        noteError(s.peerId.take(8), "linked (${if (initiator) "out" else "in"})")
+        address?.let { known[it] = s.peerId; backoff.remove(it) } // inbound ports are ephemeral: never redial them
+        s.start()
+        changed()
+    }
+
+    private fun serve() {
+        val ss = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(config.port)) }
+        server = ss
+        while (running) {
+            val sock = try { ss.accept() } catch (e: Exception) { if (running) continue else return }
+            pool.execute { runCatching { attach(sock, initiator = false, address = null) } }
+        }
+    }
+
+    fun connect(address: String): Boolean {
+        if (!dialing.add(address)) return false
+        try {
+            val (h, p) = address.substringBeforeLast(':') to address.substringAfterLast(':').toInt()
+            val sock = Socket(); sock.connect(InetSocketAddress(h, p), 4000)
+            attach(sock, initiator = true, address = address)
+            return true
+        } catch (e: Exception) { noteError(address, e.message); return false } finally { dialing.remove(address) }
+    }
+
+    /** Reconnect to every known address with exponential backoff + jitter. */
+    private fun dialLoop() {
+        while (running) {
+            try { Thread.sleep(500) } catch (e: InterruptedException) { return }
+            val now = System.currentTimeMillis()
+            val connectedIds = sessions.keys
+            for ((addr, pid) in known) {
+                if (pid.isNotEmpty() && (pid in connectedIds || (blocked[pid] ?: 0) > now)) continue
+                if (now < (nextTry[addr] ?: 0)) continue
+                val b = backoff[addr] ?: 1000L
+                nextTry[addr] = now + (b * (0.7 + 0.6 * Math.random())).toLong()
+                backoff[addr] = minOf(15_000L, b * 2)
+                pool.execute { connect(addr) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ discovery
+    private fun beaconTx() {
+        val msg = Json.canonical(mapOf("g" to group.groupId, "n" to nodeId, "p" to config.port.toLong())).toByteArray()
+        val grp = InetAddress.getByName(MCAST_GRP)
+        MulticastSocket().use { s ->
+            s.timeToLive = 2
+            while (running) {
+                for (ni in lanInterfaces()) runCatching { s.networkInterface = ni; s.send(DatagramPacket(msg, msg.size, grp, MCAST_PORT)) }
+                runCatching { Thread.sleep(2000) }.onFailure { return }
+            }
+        }
+    }
+
+    private fun beaconRx() {
+        val s = MulticastSocket(MCAST_PORT).apply { reuseAddress = true; soTimeout = 3000 }
+        mcast = s
+        val grp = InetSocketAddress(InetAddress.getByName(MCAST_GRP), MCAST_PORT)
+        val joined = HashSet<String>()
+        val buf = ByteArray(1500)
+        while (running) {
+            for (ni in lanInterfaces()) if (joined.add(ni.name)) runCatching { s.joinGroup(grp, ni) }.onFailure { joined.remove(ni.name) }
+            val pkt = DatagramPacket(buf, buf.size)
+            try { s.receive(pkt) } catch (e: Exception) { if (running) continue else return }
+            runCatching {
+                val b = Json.parse(String(pkt.data, 0, pkt.length, Charsets.UTF_8)) as Map<*, *>
+                val n = b["n"] as String; val p = b["p"] as Long
+                if (b["g"] == group.groupId && n != nodeId && p in 1..65535) {
+                    val addr = "${pkt.address.hostAddress}:$p"
+                    if (known.put(addr, n) == null) nextTry.remove(addr)
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ authoring helpers
+    fun create(type: String, payload: Map<String, Any?>, priority: Long = 1, refs: List<String> = emptyList()) = replica.create(type, payload, priority, refs)
+
+    fun report(category: String, title: String, description: String, loc: Loc, severity: Int, people: Int?, needs: List<Need>) =
+        create("INCIDENT_CREATED", Payloads.incident(category, title, description, loc, severity, people, needs), if (severity >= 5) 3 else 2)
+
+    fun observe(incident: Incident, text: String, stance: String) =
+        create("INCIDENT_OBSERVATION", Payloads.observation(incident.id, incident.category, text, incident.loc.copy(accuracyM = 50, source = "manual"), incident.sev, stance), 2)
+
+    fun setIncidentStatus(id: String, status: String) =
+        create("INCIDENT_UPDATED", Payloads.incidentUpdate(id, status), 2, graph().incidents[id]?.status?.heads?.keys?.sorted().orEmpty())
+
+    fun reportRoad(segmentId: String, status: String) =
+        create("ROAD_STATUS", Payloads.road(segmentId, status), 2, graph().roads[segmentId]?.status?.heads?.keys?.sorted().orEmpty())
+
+    fun addResource(type: String, name: String, capacity: Int, loc: Loc): Event {
+        val slug = name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(24).ifEmpty { type }
+        return create("RESOURCE_ADVERTISEMENT", Payloads.resource("$slug-${java.lang.Long.toString(System.currentTimeMillis(), 36).takeLast(4)}", type, name, capacity, loc), 2)
+    }
+
+    fun setResourceAvailable(id: String, available: Boolean) =
+        create("RESOURCE_UPDATED", Payloads.resourceUpdate(id, available), 2, graph().resources[id]?.available?.heads?.keys?.sorted().orEmpty())
+
+    /** Delivery state of an own event: waiting to send, or acknowledged by N devices. */
+    fun deliveredTo(e: Event): Int = log.ackedBy(e.id).size
+
+    fun nameOf(id: String): String = if (id == nodeId) "this device" else replica.membership.nameOf(id) ?: sessions[id]?.peerName ?: id.take(8)
+
+    companion object {
+        const val MCAST_GRP = "239.255.77.77"
+        const val MCAST_PORT = 47700
+        fun lanInterfaces(): List<NetworkInterface> = runCatching {
+            NetworkInterface.getNetworkInterfaces().toList().filter { ni ->
+                ni.isUp && !ni.isLoopback && ni.supportsMulticast() && ni.inetAddresses.toList().any { it is java.net.Inet4Address } &&
+                    listOf("docker", "veth", "br-", "virbr", "tun", "tailscale", "rmnet", "dummy").none { ni.name.startsWith(it) }
+            }
+        }.getOrDefault(emptyList())
+    }
+}

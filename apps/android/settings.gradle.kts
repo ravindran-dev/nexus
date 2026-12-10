@@ -1,12 +1,15 @@
 pluginManagement {
-    repositories { gradlePluginPortal(); mavenCentral() }
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+    plugins {
+        id("com.android.application") version "8.13.0"
+        id("org.jetbrains.kotlin.android") version "2.1.21"
+        id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
+        kotlin("jvm") version "2.1.21"
+    }
 }
 dependencyResolutionManagement {
-    repositories { mavenCentral() }
+    repositories { google(); mavenCentral() }
 }
 rootProject.name = "nexus-android"
-// Pure-Kotlin protocol core: builds and tests on any JVM (no Android SDK needed).
-include(":nexus-core-kt")
-// The Android application module needs the Android SDK + Google Maven (see docs/ANDROID_SETUP.md).
-// Enable with: ./gradlew -PwithAndroidApp ...  once those are available.
-if (providers.gradleProperty("withAndroidApp").isPresent) include(":app")
+include(":nexus-core-kt")   // pure-Kotlin full node: protocol, crypto, sync, storage (JVM-testable)
+if (file("app").exists()) include(":app")   // Android app (Compose) hosting the node

@@ -25,6 +25,21 @@ Data lives in `~/.local/share/nexus` (`--data DIR` to change). Ports: mesh `--po
 
 The map is real OpenStreetMap data for Velachery, Chennai (3,309 road segments). Roads within 120 m of water are marked flood-prone. Rebuild it with `tools/build_osm_roads.py`. No data in the app is seeded or synthetic.
 
+## Android app
+
+A full NEXUS node in Kotlin. Each phone keeps its own signed log, meshes directly with laptops and other phones on the same Wi-Fi or hotspot, and keeps working when the laptop is gone.
+
+```bash
+cd apps/android && ./gradlew :app:assembleDebug        # JDK 17-21, Android SDK
+adb install app/build/outputs/apk/debug/app-debug.apk
+```
+
+Name the phone, scan the join QR from the admin's **Devices** page (or share the join code into the app from any chat app), and wait for approval. Then report from the map, set road status, and follow incidents.
+
+<p><img src="docs/screenshots/android/map.png" width="200"> <img src="docs/screenshots/android/report-sent.png" width="200"> <img src="docs/screenshots/android/road-status.png" width="200"> <img src="docs/screenshots/android/waiting-approval.png" width="200"></p>
+
+`apps/android/nexus-core-kt/src/test/.../LiveInteropTest.kt` starts a real Python node, joins two Kotlin phones, syncs reports both ways, kills the laptop, and checks that the phones still sync with each other.
+
 ## Where things are implemented
 
 | Feature | Code |
@@ -45,7 +60,8 @@ The map is real OpenStreetMap data for Velachery, Chennai (3,309 road segments).
 | REST + WebSocket API | `core/nexus/gateway/app.py` |
 | Dashboard | `core/nexus/gateway/static/` (`app.js`) |
 | CLI (`nexus up`, `nexus node`, `nexus demo`) | `core/nexus/cli.py` |
-| Kotlin protocol core (Android) | `apps/android/nexus-core-kt/` |
+| Kotlin node: protocol, secure link, sync, log (Android) | `apps/android/nexus-core-kt/src/main/kotlin/org/nexus/core/` |
+| Android app: onboarding, map, reports, roads, devices | `apps/android/app/src/main/kotlin/org/nexus/app/` (`MainActivity.kt`, `MapView.kt`, `Engine.kt`) |
 | Tests | `tests/` (join flow: `tests/test_join.py`) |
 | Benchmarks | `benchmarks/run_all.py`, `benchmarks/results/` |
 
