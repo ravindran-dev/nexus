@@ -1,0 +1,15 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+demo-data/
+nexus-data/
+*.db
+*.db-wal
+*.db-shm
+*.pem
+models/**/*.onnx
+!models/inference/README.md
+benchmarks/results/*.tmp
+apps/android/.gradle/
+apps/android/build/
+apps/android/**/build/

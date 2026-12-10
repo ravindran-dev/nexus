@@ -1,0 +1,182 @@
+"""NEXUS command line.
+
+  nexus group init  --out ./nexus-data [--devices 4]   create a group + enrolled device dirs
+  nexus identity    --data ./nexus-data/nodeB          print node id, public key, fingerprint
+  nexus enroll      --data <admin dir> --pubkey HEX --role R --name NAME   (admin only)
+  nexus node        --data <dir> [--port 47800] [--api-port 8080] [--peer host:port ...]
+                    [--discovery] [--mdns] [--host 0.0.0.0] [--api-host 127.0.0.1]
+  nexus demo        [--base ./demo-data] [--seed-scenario]   4 local nodes, real TCP, APIs on 8081-8084
+  nexus schemas     --out docs/schemas                        export payload JSON Schemas
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+
+def _load_node(data: Path, display_name: str | None = None):
+    from .node import NexusNode
+    from .security.membership import GroupConfig
+    group = GroupConfig.load(data / "group.json")
+    enr = json.loads((data / "enrollment.json").read_text()) if (data / "enrollment.json").exists() else {}
+    pw = os.environ.get("NEXUS_KEY_PASSPHRASE")
+    node = NexusNode.open(data, group, display_name or enr.get("display_name", data.name), pw.encode() if pw else None)
+    for ev in enr.get("membership_events", []):
+        node.replica.ingest(ev, "enrollment")
+    from .agents.registry import attach
+    from .intelligence.perception import OnnxDetector
+    node.detector = OnnxDetector.from_env()
+    attach(node)
+    return node
+
+
+def cmd_group_init(a) -> None:
+    from .scenario import DEVICES, bootstrap_group, save_bootstrap
+    devices = DEVICES[: a.devices] if a.devices <= len(DEVICES) else DEVICES + [
+        (f"{chr(65 + i)} - Volunteer", "rescue_volunteer") for i in range(len(DEVICES), a.devices)]
+    b = bootstrap_group(devices)
+    dirs = save_bootstrap(b, a.out)
+    print(f"group {b.group.group_id} '{b.group.name}'")
+    for d, n, r, i in zip(dirs, b.names, b.roles, b.identities):
+        print(f"  {d}  {n:<24} {r:<22} {i.node_id}  fp {i.fingerprint}")
+    print("Copy each directory to its device. Verify fingerprints out-of-band (QR / read aloud).")
+
+
+def cmd_identity(a) -> None:
+    from .security.identity import Identity
+    i = Identity.load_or_create(Path(a.data) / "identity.pem")
+    print(json.dumps({"node_id": i.node_id, "public_key": i.public_key_hex, "fingerprint": i.fingerprint}, indent=2))
+
+
+def cmd_enroll(a) -> None:
+    node = _load_node(Path(a.data))
+    env = node.replica.grant_membership(a.pubkey, a.role, a.name)
+    print(f"membership granted: event {env.event_id} (propagates to peers on next sync)")
+
+
+async def _serve(nodes_and_ports, log_level="warning"):
+    import uvicorn
+    from .gateway.app import create_app
+    servers = []
+    for node, host, port in nodes_and_ports:
+        cfg = uvicorn.Config(create_app(node), host=host, port=port, log_level=log_level, lifespan="off")
+        servers.append(uvicorn.Server(cfg))
+    await asyncio.gather(*(s.serve() for s in servers))
+
+
+def cmd_node(a) -> None:
+    from .networking.transports import TcpTransport
+    data = Path(a.data)
+    node = _load_node(data)
+    if a.api_host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("NEXUS_API_TOKEN"):
+        sys.exit("refusing to expose the API on a non-loopback address without NEXUS_API_TOKEN")
+
+    async def main():
+        await node.start([TcpTransport(node, a.host, a.port)], discovery=a.discovery, mdns=a.mdns)
+        for p in a.peer or []:
+            node.add_static_peer(p)
+        print(f"NEXUS node {node.node_id} ({node.config.display_name}, role={node.replica.role})")
+        print(f"  peer transport tcp://{a.host}:{node.transports[0].port}   API/dashboard http://{a.api_host}:{a.api_port}")
+        try:
+            await _serve([(node, a.api_host, a.api_port)], "info" if a.verbose else "warning")
+        finally:
+            await node.stop()
+
+    asyncio.run(main())
+
+
+def cmd_demo(a) -> None:
+    from .networking.transports import TcpTransport
+    from .scenario import ScenarioRunner, bootstrap_group, save_bootstrap
+    base = Path(a.base)
+    if a.reset and base.exists():
+        shutil.rmtree(base)
+    if not (base / "nodeA" / "group.json").exists():
+        save_bootstrap(bootstrap_group(), base)
+        fresh = True
+    else:
+        fresh = False
+    nodes = [_load_node(base / f"node{c}") for c in "ABCD"]
+
+    async def main():
+        for i, n in enumerate(nodes):
+            await n.start([TcpTransport(n, "127.0.0.1", a.port + i)], discovery=a.discovery)
+        # Chain topology A-B-C-D (A and D are never directly connected: multi-hop relay)
+        for i in range(3):
+            nodes[i].add_static_peer(f"127.0.0.1:{a.port + i + 1}")
+        if fresh and a.seed_scenario:
+            ScenarioRunner(nodes, nodes[0].road_graph, int(time.time() * 1000)).resources()
+        print("NEXUS demo - Operation Chennai Flood (SYNTHETIC). Topology A-B-C-D over localhost TCP.")
+        for i, n in enumerate(nodes):
+            print(f"  {n.config.display_name:<24} role={n.replica.role:<22} dashboard http://127.0.0.1:{a.api_port + i}")
+        print("Locally hosted test nodes. This demonstrates protocol behaviour, NOT physical radio networking.")
+        await _serve([(n, "127.0.0.1", a.api_port + i) for i, n in enumerate(nodes)])
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+
+
+def cmd_schemas(a) -> None:
+    from .protocol.schemas import export_json_schemas
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, schema in export_json_schemas().items():
+        (out / f"{name}.schema.json").write_text(json.dumps(schema, indent=2))
+    print(f"wrote {len(export_json_schemas())} schemas to {out}")
+
+
+def main(argv=None) -> None:
+    p = argparse.ArgumentParser(prog="nexus", description="NEXUS offline-first disaster coordination node")
+    p.add_argument("-v", "--verbose", action="store_true")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    g = sub.add_parser("group").add_subparsers(dest="sub", required=True).add_parser("init")
+    g.add_argument("--out", default="nexus-data")
+    g.add_argument("--devices", type=int, default=4)
+    g.set_defaults(fn=cmd_group_init)
+    i = sub.add_parser("identity")
+    i.add_argument("--data", required=True)
+    i.set_defaults(fn=cmd_identity)
+    e = sub.add_parser("enroll")
+    e.add_argument("--data", required=True)
+    e.add_argument("--pubkey", required=True)
+    e.add_argument("--role", required=True)
+    e.add_argument("--name", required=True)
+    e.set_defaults(fn=cmd_enroll)
+    n = sub.add_parser("node")
+    n.add_argument("--data", required=True)
+    n.add_argument("--host", default="0.0.0.0")
+    n.add_argument("--port", type=int, default=47800)
+    n.add_argument("--api-host", default="127.0.0.1")
+    n.add_argument("--api-port", type=int, default=8080)
+    n.add_argument("--peer", action="append")
+    n.add_argument("--discovery", action="store_true", help="UDP multicast LAN discovery")
+    n.add_argument("--mdns", action="store_true", help="mDNS/zeroconf discovery")
+    n.set_defaults(fn=cmd_node)
+    d = sub.add_parser("demo")
+    d.add_argument("--base", default="demo-data")
+    d.add_argument("--port", type=int, default=47801)
+    d.add_argument("--api-port", type=int, default=8081)
+    d.add_argument("--seed-scenario", action="store_true", help="advertise the synthetic resources on first start")
+    d.add_argument("--discovery", action="store_true")
+    d.add_argument("--reset", action="store_true")
+    d.set_defaults(fn=cmd_demo)
+    s = sub.add_parser("schemas")
+    s.add_argument("--out", default="docs/schemas")
+    s.set_defaults(fn=cmd_schemas)
+    a = p.parse_args(argv)
+    a.verbose = getattr(a, "verbose", False)
+    logging.basicConfig(level=logging.INFO if a.verbose else logging.WARNING, format="%(asctime)s %(name)s %(message)s")
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

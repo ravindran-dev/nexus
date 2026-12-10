@@ -1,0 +1,507 @@
+"""Local gateway: REST + WebSocket API for one node, and the operations dashboard.
+
+Binds to 127.0.0.1 by default. Whoever can reach this API acts *as this device*
+(its key signs what the API creates), so a non-loopback bind requires
+NEXUS_API_TOKEN, sent as ``Authorization: Bearer <token>`` (or ``?token=`` for
+the WebSocket). The API is optional: peer coordination never depends on it.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hmac
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any, Literal, Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, File, Form
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+
+from .. import __version__
+from ..protocol.envelope import EventType as E, Priority, ProtocolError
+from ..protocol.schemas import export_json_schemas
+
+STATIC = Path(__file__).parent / "static"
+BENCH_DIR = Path(os.environ.get("NEXUS_BENCH_DIR", Path(__file__).resolve().parents[3] / "benchmarks" / "results"))
+
+
+class _M(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReportIn(_M):
+    category: str
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=2000)
+    lat: float
+    lon: float
+    accuracy_m: int = 30
+    location_source: Literal["gps", "manual", "approximate", "landmark"] = "manual"
+    location_label: Optional[str] = None
+    severity: int = Field(ge=1, le=5)
+    people_affected: Optional[int] = None
+    needs: list[dict] = Field(default_factory=list)
+    synthetic: bool = True
+
+
+class ObservationIn(_M):
+    incident_id: Optional[str] = None
+    category: str
+    description: str
+    lat: float
+    lon: float
+    accuracy_m: int = 30
+    reported_urgency: int = 3
+    stance: Literal["supports", "contradicts"] = "supports"
+    synthetic: bool = True
+
+
+class ResourceIn(_M):
+    resource_id: str
+    resource_type: str
+    name: str
+    capacity: int
+    available: bool = True
+    lat: float
+    lon: float
+    accuracy_m: int = 20
+    synthetic: bool = True
+
+
+class ResourceUpdateIn(_M):
+    available: Optional[bool] = None
+    capacity: Optional[int] = None
+    note: str = ""
+
+
+class IncidentUpdateIn(_M):
+    status: Optional[str] = None
+    severity: Optional[int] = None
+    people_affected: Optional[int] = None
+    note: str = ""
+
+
+class RoadIn(_M):
+    status: Literal["blocked", "flooded", "passable", "unknown"]
+    note: str = ""
+
+
+class ApproveIn(_M):
+    incident_id: str
+    resource_id: str
+    units: int = 1
+    assignment_id: Optional[str] = None
+    note: str = ""
+
+
+class CancelIn(_M):
+    reason: str
+
+
+class LinkIn(_M):
+    source_id: str
+    target_id: str
+    relation: Literal["DUPLICATE_OF", "CORROBORATES", "CONTRADICTS"]
+    rationale: str = ""
+
+
+class ResolveIn(_M):
+    conflict_key: str
+    chosen_event_id: Optional[str] = None
+    note: str
+
+
+class ConnectIn(_M):
+    address: str
+
+
+class PartitionIn(_M):
+    isolate: list[str] = Field(default_factory=list)  # peer ids this node can no longer reach
+
+
+def _loc(lat: float, lon: float, acc: int, source: str = "manual", label: str | None = None) -> dict:
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise HTTPException(422, "coordinates out of range")
+    return {"lat_e7": int(round(lat * 1e7)), "lon_e7": int(round(lon * 1e7)), "accuracy_m": int(acc), "source": source,
+            "label": label}
+
+
+def create_app(node, token: str | None = None) -> FastAPI:
+    app = FastAPI(title="NEXUS local gateway", version=__version__,
+                  description="Local, offline API of one NEXUS node. Not a cloud service.")
+    token = token or os.environ.get("NEXUS_API_TOKEN")
+    clients: set[WebSocket] = set()
+
+    def auth(request: Request):
+        if token and not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {token}"):
+            raise HTTPException(401, "missing or invalid API token")
+
+    def act(fn, *a, **kw):
+        try:
+            env = fn(*a, **kw)
+            return {"event_id": env.event_id, "type": env.event_type, "seq": env.seq}
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        except ProtocolError as exc:
+            raise HTTPException(422, f"{exc.code}: {exc.detail}")
+
+    def broadcast(msg: dict) -> None:
+        dead = []
+        for ws in list(clients):
+            try:
+                asyncio.get_event_loop().create_task(ws.send_json(msg))
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            clients.discard(ws)
+
+    node.change_listeners.append(broadcast)
+    D = [Depends(auth)]
+
+    # ------------------------------------------------------------------ read
+    @app.get("/api/status", dependencies=D)
+    def status():
+        return node.status()
+
+    @app.get("/api/state", dependencies=D)
+    def state():
+        return node.state()
+
+    @app.get("/api/overview", dependencies=D)
+    def overview():
+        st = node.state()
+        ass = node.assessment()
+        now = int(time.time() * 1000)
+        open_inc = [i for i in st["incidents"].values() if i["status"]["value"] != "resolved"]
+        sev = {str(s): 0 for s in range(1, 6)}
+        for i in open_inc:
+            sev[str(i["severity"]["value"])] += 1
+        labels: dict[str, int] = {}
+        for a in ass.values():
+            labels[a["label"]] = labels.get(a["label"], 0) + 1
+        deliv = node.store.delivery_states(node.node_id)
+        dstates: dict[str, int] = {}
+        for d in deliv.values():
+            dstates[d["state"]] = dstates.get(d["state"], 0) + 1
+        return {
+            "status": node.status(), "open_incidents": len(open_inc), "severity": sev, "verification": labels,
+            "resources_available": sum(1 for r in st["resources"].values() if r["available"]["value"] and not r["available"]["conflicted"]),
+            "resources_total": len(st["resources"]), "conflicts": len(st["conflicts"]), "alerts": len(st["alerts"]),
+            "connected_peers": len(node.sessions), "known_peers": len(node.store.peers()), "delivery": dstates,
+            "unassigned": sum(1 for i in open_inc if not any(a["state"] == "approved" and a["incident_id"] == i["id"] for a in st["assignments"].values())),
+            "stale_resources": sum(1 for r in st["resources"].values() if now - r["updated_at"] > node.allocator.stale_after_ms),
+            "events": node.store.counts(),
+        }
+
+    @app.get("/api/incidents", dependencies=D)
+    def incidents():
+        st = node.state()
+        ass = node.assessment()
+        out = []
+        for iid, inc in st["incidents"].items():
+            d = dict(inc)
+            d["assessment"] = ass.get(iid)
+            d["assignments"] = [a for a in st["assignments"].values() if a.get("incident_id") == iid]
+            out.append(d)
+        out.sort(key=lambda i: (i["status"]["value"] == "resolved", -(i["severity"]["value"] or 0), -i["created_at"]))
+        return out
+
+    @app.get("/api/incidents/{iid}", dependencies=D)
+    def incident(iid: str):
+        g = node.graph()
+        st = g.to_dict()
+        if iid not in st["incidents"]:
+            raise HTTPException(404, "unknown incident")
+        ass = node.assessment()
+        cluster = [k for k, v in ass.items() if v["cluster_root"] == ass[iid]["cluster_root"]]
+        obs = [o for o in st["observations"].values() if o.get("incident_id") == iid]
+        links = [l for l in st["links"].values() if iid in (l["source"], l["target"])]
+        events = []
+        for e in g.timeline.get(iid, []):
+            env = node.store.get_event(e["event_id"])
+            events.append(dict(e, hops=env.relay.hops if env else None, received_from=env.relay.received_from if env else None))
+        return {"incident": st["incidents"][iid], "assessment": ass[iid], "cluster": cluster, "observations": obs,
+                "links": links, "timeline": events,
+                "assignments": [a for a in st["assignments"].values() if a.get("incident_id") == iid],
+                "conflicts": [c for c in st["conflicts"] if c["subject"] == iid]}
+
+    @app.get("/api/observations", dependencies=D)
+    def observations():
+        return sorted(node.state()["observations"].values(), key=lambda o: -o["created_at"])
+
+    @app.get("/api/resources", dependencies=D)
+    def resources():
+        return node.agents.call("resource", "inventory") if node.agents else list(node.state()["resources"].values())
+
+    @app.get("/api/map", dependencies=D)
+    def map_data():
+        g = node.road_graph
+        st = node.state()
+        roads = node.graph().road_status_map()
+        out = {"graph": None, "incidents": [], "resources": [], "observations": []}
+        if g:
+            out["graph"] = {"name": g.name, "license": g.license, "nodes": {k: list(v) for k, v in g.nodes.items()},
+                            "segments": [{"id": s.segment_id, "a": s.a, "b": s.b, "name": s.name, "flood_prone": s.flood_prone,
+                                          "class": s.road_class, "status": roads.get(s.segment_id, "unknown")} for s in g.segments.values()]}
+        ass = node.assessment()
+        for i in st["incidents"].values():
+            out["incidents"].append({"id": i["id"], "title": i["title"], "category": i["category"], "location": i["location"],
+                                     "severity": i["severity"]["value"], "status": i["status"]["value"],
+                                     "label": ass.get(i["id"], {}).get("label"), "confidence": ass.get(i["id"], {}).get("confidence")})
+        for r in st["resources"].values():
+            out["resources"].append({"id": r["id"], "name": r["name"], "type": r["type"], "location": r["location"]["value"],
+                                     "available": r["available"]["value"]})
+        for o in st["observations"].values():
+            out["observations"].append({"id": o["id"], "location": o["location"], "source_type": o["source_type"],
+                                        "stance": o["stance"], "incident_id": o.get("incident_id")})
+        return out
+
+    @app.get("/api/recommendations", dependencies=D)
+    def recommendations(algorithm: Literal["mincost", "greedy"] = "mincost"):
+        return node.recommendations(algorithm)
+
+    @app.get("/api/allocation/compare", dependencies=D)
+    def compare():
+        g, m = node.recommendations("greedy"), node.recommendations("mincost")
+        keys = ("objective", "weighted_travel_min", "unmet_units", "unmet_weighted", "compute_ms", "solver")
+        return {"greedy": {k: g[k] for k in keys}, "mincost": {k: m[k] for k in keys},
+                "note": "computed now from this node's live state"}
+
+    @app.get("/api/duplicates", dependencies=D)
+    def duplicates():
+        return node.duplicate_suggestions()
+
+    @app.get("/api/conflicts", dependencies=D)
+    def conflicts():
+        return node.graph().conflicts()
+
+    @app.get("/api/peers", dependencies=D)
+    def peers():
+        st = node.state()
+        members = {m["node_id"]: m for m in st["members"]}
+        caps = st["capabilities"]
+        out = []
+        for p in node.store.peers():
+            p = dict(p)
+            p["connected"] = p["node_id"] in node.sessions
+            p["member"] = members.get(p["node_id"])
+            p["capabilities_advertised"] = caps.get(p["node_id"])
+            p.pop("summary", None)
+            out.append(p)
+        return {"self": node.node_id, "peers": out, "sessions": node.sessions_info(), "members": st["members"]}
+
+    @app.get("/api/sync", dependencies=D)
+    def sync():
+        summ = node.store.summary()
+        peers = node.store.peers()
+        behind = {}
+        for p in peers:
+            s = p.get("summary")
+            if not s:
+                continue
+            missing = sum(max(0, c - s.get("vv", {}).get(o, 0)) for o, c in summ["vv"].items())
+            ahead = sum(max(0, c - summ["vv"].get(o, 0)) for o, c in s.get("vv", {}).items())
+            behind[p["node_id"]] = {"they_lack": missing, "we_lack": ahead, "last_sync": p.get("last_sync")}
+        return {"summary": summ, "digest": node.digest(), "peers": behind, "ingest": node.replica.stats.to_dict(),
+                "metrics": dict(node.metrics), "pending": node.store.counts().get("pending", 0)}
+
+    @app.get("/api/events", dependencies=D)
+    def events(limit: int = 100, offset: int = 0):
+        return node.store.event_rows(min(limit, 500), offset)
+
+    @app.get("/api/events/{eid}", dependencies=D)
+    def event(eid: str):
+        env = node.store.get_event(eid)
+        if env is None:
+            raise HTTPException(404, "unknown event")
+        return env.to_dict() | {"acked_by": node.store.acked_by(eid)}
+
+    @app.get("/api/delivery", dependencies=D)
+    def delivery():
+        return node.store.delivery_states(node.node_id)
+
+    @app.get("/api/security", dependencies=D)
+    def security():
+        st = node.state()
+        return {"node_id": node.node_id, "fingerprint": node.status()["fingerprint"], "role": node.replica.role,
+                "group": node.group.to_dict(), "members": st["members"], "alerts": st["alerts"],
+                "rejected_by_reducer": st["rejected"][-50:], "quarantine": node.store.quarantined(50),
+                "audit": node.store.audit_log(100), "blocked": {k: v for k, v in node.blocked_until.items() if v > time.time()},
+                "ingest": node.replica.stats.to_dict()}
+
+    @app.get("/api/agents", dependencies=D)
+    def agents():
+        return {"agents": node.agents.describe() if node.agents else [], "trace": list(node.agents.trace) if node.agents else []}
+
+    @app.post("/api/agents/{agent}/{action}", dependencies=D)
+    async def agent_call(agent: str, action: str, request: Request):
+        body = await request.json() if (await request.body()) else {}
+        try:
+            return node.agents.call(agent, action, body, caller="api")
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(422, str(exc))
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+
+    @app.get("/api/schemas")
+    def schemas():
+        return export_json_schemas()
+
+    @app.get("/api/benchmarks", dependencies=D)
+    def benchmarks():
+        out = []
+        if BENCH_DIR.exists():
+            for p in sorted(BENCH_DIR.glob("*.json")):
+                try:
+                    out.append(json.loads(p.read_text()))
+                except Exception:
+                    pass
+        return {"results": out, "source": str(BENCH_DIR),
+                "note": "measured results written by benchmarks/run_all.py; nothing here is hand-entered"}
+
+    @app.get("/api/vision", dependencies=D)
+    def vision():
+        return node.detector.info() if node.detector else {"available": False, "reason": "no detector"}
+
+    @app.post("/api/vision/detect", dependencies=D)
+    async def vision_detect(file: UploadFile = File(...), lat: float = Form(0.0), lon: float = Form(0.0),
+                            incident_id: Optional[str] = Form(None), publish: bool = Form(False)):
+        data = await file.read()
+        if len(data) > 8_000_000:
+            raise HTTPException(413, "image too large")
+        try:
+            return node.agents.call("perception", "detect", {"image_b64": base64.b64encode(data).decode(), "lat": lat,
+                                                              "lon": lon, "incident_id": incident_id or None, "publish": publish}, "api")
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc))
+
+    @app.get("/api/export", dependencies=D)
+    def export(redact: bool = True):
+        """Redacted demo log: coordinates rounded to ~1 km, free text removed."""
+        rows = []
+        for env in node.store.events("applied"):
+            p = dict(env.payload)
+            if redact:
+                for k in ("description", "note", "rationale", "detail", "title"):
+                    if k in p:
+                        p[k] = "[redacted]"
+                if isinstance(p.get("location"), dict):
+                    p["location"] = dict(p["location"], lat_e7=p["location"]["lat_e7"] // 100000 * 100000,
+                                         lon_e7=p["location"]["lon_e7"] // 100000 * 100000, label=None)
+            rows.append({"event_id": env.event_id, "type": env.event_type, "origin": env.origin[:8], "seq": env.seq,
+                         "lamport": env.lamport, "created_at": env.body["created_at"], "hops": env.relay.hops, "payload": p})
+        return {"exported_at": int(time.time() * 1000), "node": node.node_id[:8], "redacted": redact, "events": rows,
+                "notice": "SYNTHETIC demo data. Not an official emergency record."}
+
+    # ------------------------------------------------------------------ write
+    @app.post("/api/reports", dependencies=D)
+    def report(r: ReportIn):
+        p = {"category": r.category, "title": r.title, "description": r.description,
+             "location": _loc(r.lat, r.lon, r.accuracy_m, r.location_source, r.location_label), "severity": r.severity,
+             "people_affected": r.people_affected, "needs": r.needs, "observed_at": int(time.time() * 1000),
+             "evidence_refs": [], "synthetic": r.synthetic}
+        return act(node.create, E.INCIDENT_CREATED, p, priority=Priority.CRITICAL if r.severity >= 5 else Priority.HIGH)
+
+    @app.post("/api/observations", dependencies=D)
+    def observe(o: ObservationIn):
+        p = {"incident_id": o.incident_id, "category": o.category, "description": o.description,
+             "location": _loc(o.lat, o.lon, o.accuracy_m), "observed_at": int(time.time() * 1000),
+             "reported_urgency": o.reported_urgency, "source_type": "human", "stance": o.stance, "synthetic": o.synthetic}
+        return act(node.create, E.INCIDENT_OBSERVATION, p, priority=Priority.HIGH)
+
+    @app.post("/api/incidents/{iid}/update", dependencies=D)
+    def update_incident(iid: str, u: IncidentUpdateIn):
+        return act(node.update_incident, iid, **u.model_dump(exclude_none=True))
+
+    @app.post("/api/resources", dependencies=D)
+    def add_resource(r: ResourceIn):
+        p = {"resource_id": r.resource_id, "resource_type": r.resource_type, "name": r.name, "capacity": r.capacity,
+             "available": r.available, "location": _loc(r.lat, r.lon, r.accuracy_m, "gps"), "capabilities": [],
+             "constraints": "", "synthetic": r.synthetic}
+        return act(node.create, E.RESOURCE_ADVERTISEMENT, p, priority=Priority.HIGH)
+
+    @app.post("/api/resources/{rid}/update", dependencies=D)
+    def update_resource(rid: str, u: ResourceUpdateIn):
+        return act(node.update_resource, rid, **u.model_dump(exclude_none=True))
+
+    @app.post("/api/roads/{sid}", dependencies=D)
+    def road(sid: str, r: RoadIn):
+        return act(node.report_road, sid, r.status, r.note)
+
+    @app.post("/api/assignments/approve", dependencies=D)
+    def approve(a: ApproveIn):
+        return act(node.approve, a.incident_id, a.resource_id, a.units, a.assignment_id, a.note)
+
+    @app.post("/api/assignments/{aid}/cancel", dependencies=D)
+    def cancel(aid: str, c: CancelIn):
+        return act(node.create, E.ASSIGNMENT_CANCELLED, {"assignment_id": aid, "reason": c.reason}, priority=Priority.CRITICAL)
+
+    @app.post("/api/links", dependencies=D)
+    def link(l: LinkIn):
+        return act(node.create, E.OBSERVATION_LINKED, l.model_dump())
+
+    @app.post("/api/links/{lid}/unlink", dependencies=D)
+    def unlink(lid: str, c: CancelIn):
+        return act(node.create, E.OBSERVATION_UNLINKED, {"link_event_id": lid, "rationale": c.reason})
+
+    @app.post("/api/conflicts/resolve", dependencies=D)
+    def resolve(r: ResolveIn):
+        return act(node.resolve_conflict, r.conflict_key, r.chosen_event_id, r.note)
+
+    @app.post("/api/peers/connect", dependencies=D)
+    async def connect(c: ConnectIn):
+        node.add_static_peer(c.address)
+        ok = await node.connect(c.address)
+        return {"connected": ok}
+
+    @app.post("/api/participation", dependencies=D)
+    def participation(paused: bool):
+        node.pause(paused)
+        return {"paused": node.paused}
+
+    @app.post("/api/demo/partition", dependencies=D)
+    def partition(p: PartitionIn):
+        """DEMO fault injection: this node treats the listed peers as out of radio range."""
+        if not node.config.demo_mode:
+            raise HTTPException(403, "fault injection only in demo mode")
+        blocked = set(p.isolate)
+        node.set_link_policy((lambda s, d: d not in blocked and s not in blocked) if blocked else None)
+        node.store.audit("demo_partition", isolate=sorted(blocked))
+        return {"isolated": sorted(blocked)}
+
+    # ------------------------------------------------------------------ live
+    @app.websocket("/ws")
+    async def ws(websocket: WebSocket):
+        if token and not hmac.compare_digest(websocket.query_params.get("token", ""), token):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        clients.add(websocket)
+        try:
+            await websocket.send_json({"kind": "hello", "node_id": node.node_id})
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            clients.discard(websocket)
+
+    if STATIC.exists():
+        app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+        @app.get("/")
+        def index():
+            return FileResponse(STATIC / "index.html")
+
+    @app.exception_handler(Exception)
+    async def unhandled(request: Request, exc: Exception):
+        node.store.audit("api_error", "warning", path=str(request.url.path), error=str(exc)[:200])
+        return JSONResponse({"detail": "internal error"}, status_code=500)
+
+    return app

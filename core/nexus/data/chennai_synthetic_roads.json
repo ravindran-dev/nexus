@@ -1,0 +1,905 @@
+{
+ "name": "Operation Chennai Flood - SYNTHETIC road grid",
+ "synthetic": true,
+ "license": "CC0-1.0 (programmatically generated; not derived from any map provider)",
+ "nodes": [
+  {
+   "id": "n00",
+   "lat": 12.974771,
+   "lon": 80.215002
+  },
+  {
+   "id": "n01",
+   "lat": 12.975007,
+   "lon": 80.217716
+  },
+  {
+   "id": "n02",
+   "lat": 12.974762,
+   "lon": 80.219834
+  },
+  {
+   "id": "n03",
+   "lat": 12.975061,
+   "lon": 80.222534
+  },
+  {
+   "id": "n04",
+   "lat": 12.97517,
+   "lon": 80.225029
+  },
+  {
+   "id": "n05",
+   "lat": 12.975138,
+   "lon": 80.227661
+  },
+  {
+   "id": "n06",
+   "lat": 12.975151,
+   "lon": 80.230052
+  },
+  {
+   "id": "n07",
+   "lat": 12.974844,
+   "lon": 80.232569
+  },
+  {
+   "id": "n10",
+   "lat": 12.977266,
+   "lon": 80.21519
+  },
+  {
+   "id": "n11",
+   "lat": 12.97747,
+   "lon": 80.217689
+  },
+  {
+   "id": "n12",
+   "lat": 12.977611,
+   "lon": 80.220108
+  },
+  {
+   "id": "n13",
+   "lat": 12.977326,
+   "lon": 80.222351
+  },
+  {
+   "id": "n14",
+   "lat": 12.977788,
+   "lon": 80.225258
+  },
+  {
+   "id": "n15",
+   "lat": 12.977683,
+   "lon": 80.2278
+  },
+  {
+   "id": "n16",
+   "lat": 12.977508,
+   "lon": 80.229746
+  },
+  {
+   "id": "n17",
+   "lat": 12.977404,
+   "lon": 80.232534
+  },
+  {
+   "id": "n20",
+   "lat": 12.979875,
+   "lon": 80.214974
+  },
+  {
+   "id": "n21",
+   "lat": 12.980226,
+   "lon": 80.217622
+  },
+  {
+   "id": "n22",
+   "lat": 12.980046,
+   "lon": 80.219715
+  },
+  {
+   "id": "n23",
+   "lat": 12.980127,
+   "lon": 80.222418
+  },
+  {
+   "id": "n24",
+   "lat": 12.979953,
+   "lon": 80.224939
+  },
+  {
+   "id": "n25",
+   "lat": 12.980051,
+   "lon": 80.227499
+  },
+  {
+   "id": "n26",
+   "lat": 12.97977,
+   "lon": 80.230004
+  },
+  {
+   "id": "n27",
+   "lat": 12.98015,
+   "lon": 80.23256
+  },
+  {
+   "id": "n30",
+   "lat": 12.982495,
+   "lon": 80.21525
+  },
+  {
+   "id": "n31",
+   "lat": 12.982355,
+   "lon": 80.217452
+  },
+  {
+   "id": "n32",
+   "lat": 12.982756,
+   "lon": 80.219988
+  },
+  {
+   "id": "n33",
+   "lat": 12.982511,
+   "lon": 80.222215
+  },
+  {
+   "id": "n34",
+   "lat": 12.982335,
+   "lon": 80.224777
+  },
+  {
+   "id": "n35",
+   "lat": 12.982229,
+   "lon": 80.227623
+  },
+  {
+   "id": "n36",
+   "lat": 12.982732,
+   "lon": 80.229762
+  },
+  {
+   "id": "n37",
+   "lat": 12.982573,
+   "lon": 80.232482
+  },
+  {
+   "id": "n40",
+   "lat": 12.984989,
+   "lon": 80.214837
+  },
+  {
+   "id": "n41",
+   "lat": 12.985232,
+   "lon": 80.217576
+  },
+  {
+   "id": "n42",
+   "lat": 12.984974,
+   "lon": 80.219982
+  },
+  {
+   "id": "n43",
+   "lat": 12.985258,
+   "lon": 80.222792
+  },
+  {
+   "id": "n44",
+   "lat": 12.985027,
+   "lon": 80.225036
+  },
+  {
+   "id": "n45",
+   "lat": 12.985102,
+   "lon": 80.227385
+  },
+  {
+   "id": "n46",
+   "lat": 12.98518,
+   "lon": 80.230001
+  },
+  {
+   "id": "n47",
+   "lat": 12.984987,
+   "lon": 80.232731
+  },
+  {
+   "id": "n50",
+   "lat": 12.98746,
+   "lon": 80.214877
+  },
+  {
+   "id": "n51",
+   "lat": 12.987361,
+   "lon": 80.21722
+  },
+  {
+   "id": "n52",
+   "lat": 12.987593,
+   "lon": 80.220058
+  },
+  {
+   "id": "n53",
+   "lat": 12.987475,
+   "lon": 80.222514
+  },
+  {
+   "id": "n54",
+   "lat": 12.987494,
+   "lon": 80.225253
+  },
+  {
+   "id": "n55",
+   "lat": 12.987356,
+   "lon": 80.227491
+  },
+  {
+   "id": "n56",
+   "lat": 12.987507,
+   "lon": 80.230196
+  },
+  {
+   "id": "n57",
+   "lat": 12.987685,
+   "lon": 80.232535
+  }
+ ],
+ "segments": [
+  {
+   "id": "s-n00-n01",
+   "a": "n00",
+   "b": "n01",
+   "name": "Street A1",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n01-n02",
+   "a": "n01",
+   "b": "n02",
+   "name": "Street A2",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n02-n03",
+   "a": "n02",
+   "b": "n03",
+   "name": "Street A3",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n03-n04",
+   "a": "n03",
+   "b": "n04",
+   "name": "Street A4",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n04-n05",
+   "a": "n04",
+   "b": "n05",
+   "name": "Street A5",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n05-n06",
+   "a": "n05",
+   "b": "n06",
+   "name": "Street A6",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n06-n07",
+   "a": "n06",
+   "b": "n07",
+   "name": "Street A7",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n10-n11",
+   "a": "n10",
+   "b": "n11",
+   "name": "Street B1",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n11-n12",
+   "a": "n11",
+   "b": "n12",
+   "name": "Street B2",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n12-n13",
+   "a": "n12",
+   "b": "n13",
+   "name": "Street B3",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n13-n14",
+   "a": "n13",
+   "b": "n14",
+   "name": "Street B4",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n14-n15",
+   "a": "n14",
+   "b": "n15",
+   "name": "Street B5",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n15-n16",
+   "a": "n15",
+   "b": "n16",
+   "name": "Street B6",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n16-n17",
+   "a": "n16",
+   "b": "n17",
+   "name": "Street B7",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n20-n21",
+   "a": "n20",
+   "b": "n21",
+   "name": "Synthetic Main Rd 3",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n21-n22",
+   "a": "n21",
+   "b": "n22",
+   "name": "Synthetic Main Rd 3",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n22-n23",
+   "a": "n22",
+   "b": "n23",
+   "name": "Synthetic Main Rd 3",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n23-n24",
+   "a": "n23",
+   "b": "n24",
+   "name": "Synthetic Main Rd 3",
+   "class": "arterial",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n24-n25",
+   "a": "n24",
+   "b": "n25",
+   "name": "Synthetic Main Rd 3",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n25-n26",
+   "a": "n25",
+   "b": "n26",
+   "name": "Synthetic Main Rd 3",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n26-n27",
+   "a": "n26",
+   "b": "n27",
+   "name": "Synthetic Main Rd 3",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n30-n31",
+   "a": "n30",
+   "b": "n31",
+   "name": "Street D1",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n31-n32",
+   "a": "n31",
+   "b": "n32",
+   "name": "Street D2",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n32-n33",
+   "a": "n32",
+   "b": "n33",
+   "name": "Street D3",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n33-n34",
+   "a": "n33",
+   "b": "n34",
+   "name": "Street D4",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n34-n35",
+   "a": "n34",
+   "b": "n35",
+   "name": "Street D5",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n35-n36",
+   "a": "n35",
+   "b": "n36",
+   "name": "Street D6",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n36-n37",
+   "a": "n36",
+   "b": "n37",
+   "name": "Street D7",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n40-n41",
+   "a": "n40",
+   "b": "n41",
+   "name": "Synthetic Main Rd 5",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n41-n42",
+   "a": "n41",
+   "b": "n42",
+   "name": "Synthetic Main Rd 5",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n42-n43",
+   "a": "n42",
+   "b": "n43",
+   "name": "Synthetic Main Rd 5",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n43-n44",
+   "a": "n43",
+   "b": "n44",
+   "name": "Synthetic Main Rd 5",
+   "class": "arterial",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n44-n45",
+   "a": "n44",
+   "b": "n45",
+   "name": "Synthetic Main Rd 5",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n45-n46",
+   "a": "n45",
+   "b": "n46",
+   "name": "Synthetic Main Rd 5",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n46-n47",
+   "a": "n46",
+   "b": "n47",
+   "name": "Synthetic Main Rd 5",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n50-n51",
+   "a": "n50",
+   "b": "n51",
+   "name": "Street F1",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n51-n52",
+   "a": "n51",
+   "b": "n52",
+   "name": "Street F2",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n52-n53",
+   "a": "n52",
+   "b": "n53",
+   "name": "Street F3",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n53-n54",
+   "a": "n53",
+   "b": "n54",
+   "name": "Street F4",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n54-n55",
+   "a": "n54",
+   "b": "n55",
+   "name": "Street F5",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n55-n56",
+   "a": "n55",
+   "b": "n56",
+   "name": "Street F6",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n56-n57",
+   "a": "n56",
+   "b": "n57",
+   "name": "Street F7",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n00-n10",
+   "a": "n00",
+   "b": "n10",
+   "name": "Lane 1a",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n10-n20",
+   "a": "n10",
+   "b": "n20",
+   "name": "Lane 1b",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n20-n30",
+   "a": "n20",
+   "b": "n30",
+   "name": "Lane 1c",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n30-n40",
+   "a": "n30",
+   "b": "n40",
+   "name": "Lane 1d",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n40-n50",
+   "a": "n40",
+   "b": "n50",
+   "name": "Lane 1e",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n01-n11",
+   "a": "n01",
+   "b": "n11",
+   "name": "Cross Rd 2",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n11-n21",
+   "a": "n11",
+   "b": "n21",
+   "name": "Cross Rd 2",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n21-n31",
+   "a": "n21",
+   "b": "n31",
+   "name": "Cross Rd 2",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n31-n41",
+   "a": "n31",
+   "b": "n41",
+   "name": "Cross Rd 2",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n41-n51",
+   "a": "n41",
+   "b": "n51",
+   "name": "Cross Rd 2",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n02-n12",
+   "a": "n02",
+   "b": "n12",
+   "name": "Lane 3a",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n12-n22",
+   "a": "n12",
+   "b": "n22",
+   "name": "Lane 3b",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n22-n32",
+   "a": "n22",
+   "b": "n32",
+   "name": "Lane 3c",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n32-n42",
+   "a": "n32",
+   "b": "n42",
+   "name": "Lane 3d",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n42-n52",
+   "a": "n42",
+   "b": "n52",
+   "name": "Lane 3e",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n03-n13",
+   "a": "n03",
+   "b": "n13",
+   "name": "Lane 4a",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n13-n23",
+   "a": "n13",
+   "b": "n23",
+   "name": "Lane 4b",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n23-n33",
+   "a": "n23",
+   "b": "n33",
+   "name": "Lane 4c",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n33-n43",
+   "a": "n33",
+   "b": "n43",
+   "name": "Lane 4d",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n43-n53",
+   "a": "n43",
+   "b": "n53",
+   "name": "Lane 4e",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n04-n14",
+   "a": "n04",
+   "b": "n14",
+   "name": "Lane 5a",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n14-n24",
+   "a": "n14",
+   "b": "n24",
+   "name": "Lane 5b",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n24-n34",
+   "a": "n24",
+   "b": "n34",
+   "name": "Lane 5c",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n34-n44",
+   "a": "n34",
+   "b": "n44",
+   "name": "Lane 5d",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n44-n54",
+   "a": "n44",
+   "b": "n54",
+   "name": "Lane 5e",
+   "class": "street",
+   "flood_prone": true
+  },
+  {
+   "id": "s-n05-n15",
+   "a": "n05",
+   "b": "n15",
+   "name": "Lane 6a",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n15-n25",
+   "a": "n15",
+   "b": "n25",
+   "name": "Lane 6b",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n25-n35",
+   "a": "n25",
+   "b": "n35",
+   "name": "Lane 6c",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n35-n45",
+   "a": "n35",
+   "b": "n45",
+   "name": "Lane 6d",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n45-n55",
+   "a": "n45",
+   "b": "n55",
+   "name": "Lane 6e",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n06-n16",
+   "a": "n06",
+   "b": "n16",
+   "name": "Cross Rd 7",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n16-n26",
+   "a": "n16",
+   "b": "n26",
+   "name": "Cross Rd 7",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n26-n36",
+   "a": "n26",
+   "b": "n36",
+   "name": "Cross Rd 7",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n36-n46",
+   "a": "n36",
+   "b": "n46",
+   "name": "Cross Rd 7",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n46-n56",
+   "a": "n46",
+   "b": "n56",
+   "name": "Cross Rd 7",
+   "class": "arterial",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n07-n17",
+   "a": "n07",
+   "b": "n17",
+   "name": "Lane 8a",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n17-n27",
+   "a": "n17",
+   "b": "n27",
+   "name": "Lane 8b",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n27-n37",
+   "a": "n27",
+   "b": "n37",
+   "name": "Lane 8c",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n37-n47",
+   "a": "n37",
+   "b": "n47",
+   "name": "Lane 8d",
+   "class": "street",
+   "flood_prone": false
+  },
+  {
+   "id": "s-n47-n57",
+   "a": "n47",
+   "b": "n57",
+   "name": "Lane 8e",
+   "class": "street",
+   "flood_prone": false
+  }
+ ]
+}
