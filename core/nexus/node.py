@@ -280,7 +280,7 @@ class NexusNode:
             if pid != source:
                 s.push(env)
         self._emit({"kind": "event", "event_id": env.event_id, "type": env.event_type, "origin": env.origin,
-                    "source": source})
+                    "source": source, "hops": env.relay.hops})
 
     def _emit(self, msg: dict) -> None:
         for fn in list(self.change_listeners):

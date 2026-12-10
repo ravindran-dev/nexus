@@ -133,10 +133,16 @@ def _loc(lat: float, lon: float, acc: int, source: str = "manual", label: str | 
             "label": label}
 
 
-def create_app(node, token: str | None = None) -> FastAPI:
+def create_app(node, token: str | None = None, cluster: list[dict] | None = None) -> FastAPI:
+    """``cluster``: other dashboards of a local multi-node demo ([{label, url}]), shown in the Live Demo view."""
     app = FastAPI(title="NEXUS local gateway", version=__version__,
                   description="Local, offline API of one NEXUS node. Not a cloud service.")
     token = token or os.environ.get("NEXUS_API_TOKEN")
+    if cluster and node.config.demo_mode and not token:
+        # Local multi-node demo only: let the dashboards on the other loopback ports read/drive this node.
+        from fastapi.middleware.cors import CORSMiddleware
+        app.add_middleware(CORSMiddleware, allow_origin_regex=r"^http://(127\.0\.0\.1|localhost):\d+$",
+                           allow_methods=["*"], allow_headers=["*"])
     clients: set[WebSocket] = set()
 
     def auth(request: Request):
@@ -472,6 +478,10 @@ def create_app(node, token: str | None = None) -> FastAPI:
     async def participation(paused: bool):
         node.pause(paused)
         return {"paused": node.paused}
+
+    @app.get("/api/demo/cluster", dependencies=D)
+    async def demo_cluster():
+        return {"nodes": cluster or [], "demo_mode": node.config.demo_mode}
 
     @app.post("/api/demo/partition", dependencies=D)
     async def partition(p: PartitionIn):

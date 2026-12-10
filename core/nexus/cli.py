@@ -61,12 +61,12 @@ def cmd_enroll(a) -> None:
     print(f"membership granted: event {env.event_id} (propagates to peers on next sync)")
 
 
-async def _serve(nodes_and_ports, log_level="warning"):
+async def _serve(nodes_and_ports, log_level="warning", cluster=None):
     import uvicorn
     from .gateway.app import create_app
     servers = []
     for node, host, port in nodes_and_ports:
-        cfg = uvicorn.Config(create_app(node), host=host, port=port, log_level=log_level, lifespan="off")
+        cfg = uvicorn.Config(create_app(node, cluster=cluster), host=host, port=port, log_level=log_level, lifespan="off")
         servers.append(uvicorn.Server(cfg))
     await asyncio.gather(*(s.serve() for s in servers))
 
@@ -117,7 +117,9 @@ def cmd_demo(a) -> None:
         for i, n in enumerate(nodes):
             print(f"  {n.config.display_name:<24} role={n.replica.role:<22} dashboard http://127.0.0.1:{a.api_port + i}")
         print("Locally hosted test nodes. This demonstrates protocol behaviour, NOT physical radio networking.")
-        await _serve([(n, "127.0.0.1", a.api_port + i) for i, n in enumerate(nodes)])
+        cluster = [{"label": c, "name": n.config.display_name, "url": f"http://127.0.0.1:{a.api_port + i}"}
+                   for i, (c, n) in enumerate(zip("ABCD", nodes))]
+        await _serve([(n, "127.0.0.1", a.api_port + i) for i, n in enumerate(nodes)], cluster=cluster)
 
     try:
         asyncio.run(main())
