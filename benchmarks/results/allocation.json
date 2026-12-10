@@ -1,0 +1,65 @@
+{
+  "name": "allocation",
+  "title": "Resource recommendation: greedy baseline vs min-cost flow (random synthetic cases)",
+  "kind": "measured-local",
+  "generated_at": "2026-12-10T05:11:15+00:00",
+  "environment": {
+    "platform": "Linux-6.18.44-fc-v1478-x86_64-with-glibc2.39",
+    "python": "3.13.18",
+    "cpu_count": 4,
+    "processor": "x86_64"
+  },
+  "results": {
+    "cases": 50,
+    "mincost_strictly_better": 9,
+    "equal": 41,
+    "mincost_worse": 0,
+    "objective_improvement_pct": {
+      "n": 50,
+      "median": 0.0,
+      "p95": 0.49,
+      "min": 0.0,
+      "max": 1.74
+    },
+    "greedy_compute_ms": {
+      "n": 50,
+      "median": 2.21,
+      "p95": 5.89,
+      "min": 0.36,
+      "max": 7.16
+    },
+    "mincost_compute_ms": {
+      "n": 50,
+      "median": 2.42,
+      "p95": 6.12,
+      "min": 0.39,
+      "max": 39.1
+    },
+    "urgency_weighted_unmet_total": {
+      "greedy": 58.86,
+      "mincost": 58.86
+    },
+    "scaling": [
+      {
+        "incidents": 10,
+        "resources": 5,
+        "compute_ms": 1.0,
+        "solver": "ortools_min_cost_flow"
+      },
+      {
+        "incidents": 50,
+        "resources": 16,
+        "compute_ms": 21.2,
+        "solver": "ortools_min_cost_flow"
+      },
+      {
+        "incidents": 150,
+        "resources": 50,
+        "compute_ms": 224.4,
+        "solver": "ortools_min_cost_flow"
+      }
+    ],
+    "hard_constraint_violations": 0
+  },
+  "notes": "Objective = urgency-weighted travel minutes + 240 x urgency-weighted unmet units. Hard constraints are asserted in tests/test_intelligence.py; compute time includes routing for every candidate pair."
+}

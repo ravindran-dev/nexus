@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gateway = ["fastapi>=0.110", "uvicorn>=0.29"]
+gateway = ["fastapi>=0.110", "uvicorn>=0.29", "websockets>=12", "python-multipart>=0.0.9"]
 optimize = ["scipy>=1.11", "ortools>=9.8"]
 discovery = ["zeroconf>=0.130"]
 vision = ["onnxruntime>=1.17", "numpy>=1.26"]

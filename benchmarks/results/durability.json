@@ -1,0 +1,70 @@
+{
+  "name": "durability",
+  "title": "Crash durability: events acknowledged before SIGKILL that survive restart",
+  "kind": "measured-local",
+  "generated_at": "2026-12-10T05:10:56+00:00",
+  "environment": {
+    "platform": "Linux-6.18.44-fc-v1478-x86_64-with-glibc2.39",
+    "python": "3.13.18",
+    "cpu_count": 4,
+    "processor": "x86_64"
+  },
+  "results": {
+    "trials": 10,
+    "acknowledged_writes_total": 4505,
+    "lost_after_restart": 0,
+    "per_trial": [
+      {
+        "trial": 1,
+        "acknowledged_writes": 398,
+        "lost": 0
+      },
+      {
+        "trial": 2,
+        "acknowledged_writes": 391,
+        "lost": 0
+      },
+      {
+        "trial": 3,
+        "acknowledged_writes": 900,
+        "lost": 0
+      },
+      {
+        "trial": 4,
+        "acknowledged_writes": 1024,
+        "lost": 0
+      },
+      {
+        "trial": 5,
+        "acknowledged_writes": 623,
+        "lost": 0
+      },
+      {
+        "trial": 6,
+        "acknowledged_writes": 239,
+        "lost": 0
+      },
+      {
+        "trial": 7,
+        "acknowledged_writes": 147,
+        "lost": 0
+      },
+      {
+        "trial": 8,
+        "acknowledged_writes": 386,
+        "lost": 0
+      },
+      {
+        "trial": 9,
+        "acknowledged_writes": 169,
+        "lost": 0
+      },
+      {
+        "trial": 10,
+        "acknowledged_writes": 228,
+        "lost": 0
+      }
+    ]
+  },
+  "notes": "A writer process is killed with SIGKILL at a random moment, the database is reopened and every event id the writer reported as committed is looked up. Power-loss behaviour depends on the storage device (not tested)."
+}

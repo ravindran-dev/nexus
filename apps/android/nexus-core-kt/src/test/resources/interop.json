@@ -1,0 +1,188 @@
+{
+ "public_key": "a24e5e8c7ce03a511b066549bffbce04ff2a4ff5ea6dac35811f3a4b79e070e1",
+ "node_id": "ad1a43d35ab3edfdd2c35b9e05af1a9a",
+ "valid": [
+  {
+   "body": {
+    "protocol_version": "1.0",
+    "origin_node_id": "ad1a43d35ab3edfdd2c35b9e05af1a9a",
+    "author_seq": 1,
+    "event_type": "INCIDENT_CREATED",
+    "created_at": 1765000000000,
+    "logical_clock": 1,
+    "priority": 1,
+    "hop_limit": 8,
+    "expires_at": null,
+    "refs": [],
+    "payload": {
+     "category": "stranded_people",
+     "title": "குடும்பம் கூரையில் — family on roof 🚣",
+     "description": "tab\tand \\ slash / ctrl\u0001",
+     "location": {
+      "lat_e7": 129776200,
+      "lon_e7": 802226600,
+      "accuracy_m": 15,
+      "source": "gps",
+      "label": "வேளச்சேரி \"canal\"\nside"
+     },
+     "severity": 5,
+     "people_affected": 5,
+     "needs": [
+      {
+       "resource_type": "boat",
+       "units": 1
+      }
+     ],
+     "observed_at": 1765000000000,
+     "evidence_refs": [],
+     "review_after_ms": null,
+     "synthetic": true
+    },
+    "event_id": "e89b03ed3bdc8e6124ea21a32d50a22a"
+   },
+   "signature": "5b6de140dfa8a5af534cb144432e7f8eceef47c506d4dfb2d9796f9f01728884d57a2b21dca11d8a23776cdc2a812ea5d52549cb80df8ecba21283d6a8bc3306",
+   "relay": {
+    "hops": 0,
+    "received_from": null,
+    "received_at": null
+   }
+  },
+  {
+   "body": {
+    "protocol_version": "1.0",
+    "origin_node_id": "ad1a43d35ab3edfdd2c35b9e05af1a9a",
+    "author_seq": 2,
+    "event_type": "SECURITY_ALERT",
+    "created_at": 1765000000001,
+    "logical_clock": 2,
+    "priority": 1,
+    "hop_limit": 8,
+    "expires_at": null,
+    "refs": [],
+    "payload": {
+     "kind": "replay",
+     "subject_node_id": null,
+     "detail": "x",
+     "evidence_event_ids": []
+    },
+    "event_id": "35ee0efc403fa631e66a51bd7ae9dedd"
+   },
+   "signature": "89cd1388cbd316e5cc4a4a42ba662d80ba6ec7c8b049f215a5e60be42020bbe8ff6d7413535a6f301ffb714b19081d9692eed5167826b0d9f1cb03e6387ef005",
+   "relay": {
+    "hops": 0,
+    "received_from": null,
+    "received_at": null
+   }
+  }
+ ],
+ "tampered": [
+  {
+   "reason": "bad_event_id",
+   "env": {
+    "body": {
+     "protocol_version": "1.0",
+     "origin_node_id": "ad1a43d35ab3edfdd2c35b9e05af1a9a",
+     "author_seq": 1,
+     "event_type": "INCIDENT_CREATED",
+     "created_at": 1765000000000,
+     "logical_clock": 1,
+     "priority": 1,
+     "hop_limit": 8,
+     "expires_at": null,
+     "refs": [],
+     "payload": {
+      "category": "stranded_people",
+      "title": "குடும்பம் கூரையில் — family on roof 🚣",
+      "description": "tab\tand \\ slash / ctrl\u0001",
+      "location": {
+       "lat_e7": 129776200,
+       "lon_e7": 802226600,
+       "accuracy_m": 15,
+       "source": "gps",
+       "label": "வேளச்சேரி \"canal\"\nside"
+      },
+      "severity": 1,
+      "people_affected": 5,
+      "needs": [
+       {
+        "resource_type": "boat",
+        "units": 1
+       }
+      ],
+      "observed_at": 1765000000000,
+      "evidence_refs": [],
+      "review_after_ms": null,
+      "synthetic": true
+     },
+     "event_id": "e89b03ed3bdc8e6124ea21a32d50a22a"
+    },
+    "signature": "5b6de140dfa8a5af534cb144432e7f8eceef47c506d4dfb2d9796f9f01728884d57a2b21dca11d8a23776cdc2a812ea5d52549cb80df8ecba21283d6a8bc3306",
+    "relay": {
+     "hops": 0,
+     "received_from": null,
+     "received_at": null
+    }
+   }
+  },
+  {
+   "reason": "bad_signature",
+   "env": {
+    "body": {
+     "protocol_version": "1.0",
+     "origin_node_id": "ad1a43d35ab3edfdd2c35b9e05af1a9a",
+     "author_seq": 2,
+     "event_type": "SECURITY_ALERT",
+     "created_at": 1765000000001,
+     "logical_clock": 2,
+     "priority": 1,
+     "hop_limit": 8,
+     "expires_at": null,
+     "refs": [],
+     "payload": {
+      "kind": "replay",
+      "subject_node_id": null,
+      "detail": "x",
+      "evidence_event_ids": []
+     },
+     "event_id": "35ee0efc403fa631e66a51bd7ae9dedd"
+    },
+    "signature": "09cd1388cbd316e5cc4a4a42ba662d80ba6ec7c8b049f215a5e60be42020bbe8ff6d7413535a6f301ffb714b19081d9692eed5167826b0d9f1cb03e6387ef005",
+    "relay": {
+     "hops": 0,
+     "received_from": null,
+     "received_at": null
+    }
+   }
+  },
+  {
+   "reason": "unsupported_version",
+   "env": {
+    "body": {
+     "protocol_version": "2.0",
+     "origin_node_id": "ad1a43d35ab3edfdd2c35b9e05af1a9a",
+     "author_seq": 2,
+     "event_type": "SECURITY_ALERT",
+     "created_at": 1765000000001,
+     "logical_clock": 2,
+     "priority": 1,
+     "hop_limit": 8,
+     "expires_at": null,
+     "refs": [],
+     "payload": {
+      "kind": "replay",
+      "subject_node_id": null,
+      "detail": "x",
+      "evidence_event_ids": []
+     },
+     "event_id": "35ee0efc403fa631e66a51bd7ae9dedd"
+    },
+    "signature": "89cd1388cbd316e5cc4a4a42ba662d80ba6ec7c8b049f215a5e60be42020bbe8ff6d7413535a6f301ffb714b19081d9692eed5167826b0d9f1cb03e6387ef005",
+    "relay": {
+     "hops": 0,
+     "received_from": null,
+     "received_at": null
+    }
+   }
+  }
+ ]
+}

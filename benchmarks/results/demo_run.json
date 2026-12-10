@@ -1,0 +1,42 @@
+{
+  "name": "demo_run",
+  "title": "Scripted demo run (Operation Chennai Flood)",
+  "kind": "measured - locally hosted nodes over localhost TCP (not radio)",
+  "generated_at": "2026-12-10T05:08:15+00:00",
+  "environment": {
+    "platform": "Linux-6.18.44-fc-v1478-x86_64-with-glibc2.39",
+    "python": "3.13.18"
+  },
+  "results": {
+    "peer_links_established": true,
+    "report_to_2hop_peer_ms": 6.0,
+    "recommendation_api_ms": 42.9,
+    "partition_reconciliation_s": 0.081,
+    "conflicts_surfaced": [
+      "resource_overallocated"
+    ],
+    "per_node_metrics": {
+      "A": {
+        "sessions_opened": 1,
+        "events_sent": 8,
+        "events_received": 13
+      },
+      "B": {
+        "sessions_opened": 3,
+        "events_sent": 25,
+        "events_received": 17
+      },
+      "C": {
+        "sessions_opened": 3,
+        "events_sent": 25,
+        "events_received": 17
+      },
+      "D": {
+        "sessions_opened": 1,
+        "events_sent": 5,
+        "events_received": 16
+      }
+    }
+  },
+  "notes": "Single run of scripts/demo_scenario.py; see benchmarks/ for repeated measurements."
+}

@@ -1,0 +1,45 @@
+{
+  "name": "baselines",
+  "title": "Baseline comparison under infrastructure outage (20 nodes, 60 reports, random encounters)",
+  "kind": "simulated",
+  "generated_at": "2026-12-10T05:10:56+00:00",
+  "environment": {
+    "platform": "Linux-6.18.44-fc-v1478-x86_64-with-glibc2.39",
+    "python": "3.13.18",
+    "cpu_count": 4,
+    "processor": "x86_64"
+  },
+  "results": {
+    "centralised (server reachable by 20% of nodes)": {
+      "delivery_ratio_to_coordinator": 0.225,
+      "median_latency_steps": 0.0,
+      "event_copies_transferred": 0.0,
+      "distinct_items_to_triage": 13.5,
+      "true_distinct_events_delivered": 10.5,
+      "duplicate_pair_precision": 0.0,
+      "duplicate_pair_recall": 0.0,
+      "assignment_conflict_detection": 1.0
+    },
+    "offline messaging (epidemic flooding)": {
+      "delivery_ratio_to_coordinator": 1.0,
+      "median_latency_steps": 11.5,
+      "event_copies_transferred": 51869.0,
+      "distinct_items_to_triage": 60.0,
+      "true_distinct_events_delivered": 26.0,
+      "duplicate_pair_precision": 0.0,
+      "duplicate_pair_recall": 0.0,
+      "assignment_conflict_detection": 0.0
+    },
+    "NEXUS (anti-entropy + verification)": {
+      "delivery_ratio_to_coordinator": 1.0,
+      "median_latency_steps": 11.5,
+      "event_copies_transferred": 1209.0,
+      "distinct_items_to_triage": 30.0,
+      "true_distinct_events_delivered": 26.0,
+      "duplicate_pair_precision": 1.0,
+      "duplicate_pair_recall": 0.867,
+      "assignment_conflict_detection": 1.0
+    }
+  },
+  "notes": "Median of 20 simulated runs with identical encounter traces per run. Dissemination is a discrete-event model (no radio model); transfers are counted as event copies. Duplicate handling uses the real NEXUS verification engine on generated reports. 'Distinct items to triage' is what a coordinator must review: raw messages for the baselines, duplicate clusters for NEXUS. Plain messaging has no assignment semantics, so conflict detection is 0 for it by construction."
+}

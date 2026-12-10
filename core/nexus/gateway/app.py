@@ -16,6 +16,9 @@ import time
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+# NOTE: every endpoint is `async def` on purpose. The node's asyncio state (sessions,
+# push queues) must only be touched from the event loop thread; FastAPI would run
+# plain `def` endpoints in a worker thread.
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, File, Form
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -150,13 +153,18 @@ def create_app(node, token: str | None = None) -> FastAPI:
             raise HTTPException(422, f"{exc.code}: {exc.detail}")
 
     def broadcast(msg: dict) -> None:
-        dead = []
+        # All endpoints are async, so node changes happen on the event loop thread.
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
         for ws in list(clients):
-            try:
-                asyncio.get_event_loop().create_task(ws.send_json(msg))
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
+            loop.create_task(_send(ws, msg))
+
+    async def _send(ws: WebSocket, msg: dict) -> None:
+        try:
+            await ws.send_json(msg)
+        except Exception:
             clients.discard(ws)
 
     node.change_listeners.append(broadcast)
@@ -164,15 +172,15 @@ def create_app(node, token: str | None = None) -> FastAPI:
 
     # ------------------------------------------------------------------ read
     @app.get("/api/status", dependencies=D)
-    def status():
+    async def status():
         return node.status()
 
     @app.get("/api/state", dependencies=D)
-    def state():
+    async def state():
         return node.state()
 
     @app.get("/api/overview", dependencies=D)
-    def overview():
+    async def overview():
         st = node.state()
         ass = node.assessment()
         now = int(time.time() * 1000)
@@ -198,7 +206,7 @@ def create_app(node, token: str | None = None) -> FastAPI:
         }
 
     @app.get("/api/incidents", dependencies=D)
-    def incidents():
+    async def incidents():
         st = node.state()
         ass = node.assessment()
         out = []
@@ -211,7 +219,7 @@ def create_app(node, token: str | None = None) -> FastAPI:
         return out
 
     @app.get("/api/incidents/{iid}", dependencies=D)
-    def incident(iid: str):
+    async def incident(iid: str):
         g = node.graph()
         st = g.to_dict()
         if iid not in st["incidents"]:
@@ -230,15 +238,15 @@ def create_app(node, token: str | None = None) -> FastAPI:
                 "conflicts": [c for c in st["conflicts"] if c["subject"] == iid]}
 
     @app.get("/api/observations", dependencies=D)
-    def observations():
+    async def observations():
         return sorted(node.state()["observations"].values(), key=lambda o: -o["created_at"])
 
     @app.get("/api/resources", dependencies=D)
-    def resources():
+    async def resources():
         return node.agents.call("resource", "inventory") if node.agents else list(node.state()["resources"].values())
 
     @app.get("/api/map", dependencies=D)
-    def map_data():
+    async def map_data():
         g = node.road_graph
         st = node.state()
         roads = node.graph().road_status_map()
@@ -261,26 +269,26 @@ def create_app(node, token: str | None = None) -> FastAPI:
         return out
 
     @app.get("/api/recommendations", dependencies=D)
-    def recommendations(algorithm: Literal["mincost", "greedy"] = "mincost"):
+    async def recommendations(algorithm: Literal["mincost", "greedy"] = "mincost"):
         return node.recommendations(algorithm)
 
     @app.get("/api/allocation/compare", dependencies=D)
-    def compare():
+    async def compare():
         g, m = node.recommendations("greedy"), node.recommendations("mincost")
         keys = ("objective", "weighted_travel_min", "unmet_units", "unmet_weighted", "compute_ms", "solver")
         return {"greedy": {k: g[k] for k in keys}, "mincost": {k: m[k] for k in keys},
                 "note": "computed now from this node's live state"}
 
     @app.get("/api/duplicates", dependencies=D)
-    def duplicates():
+    async def duplicates():
         return node.duplicate_suggestions()
 
     @app.get("/api/conflicts", dependencies=D)
-    def conflicts():
+    async def conflicts():
         return node.graph().conflicts()
 
     @app.get("/api/peers", dependencies=D)
-    def peers():
+    async def peers():
         st = node.state()
         members = {m["node_id"]: m for m in st["members"]}
         caps = st["capabilities"]
@@ -295,7 +303,7 @@ def create_app(node, token: str | None = None) -> FastAPI:
         return {"self": node.node_id, "peers": out, "sessions": node.sessions_info(), "members": st["members"]}
 
     @app.get("/api/sync", dependencies=D)
-    def sync():
+    async def sync():
         summ = node.store.summary()
         peers = node.store.peers()
         behind = {}
@@ -310,22 +318,22 @@ def create_app(node, token: str | None = None) -> FastAPI:
                 "metrics": dict(node.metrics), "pending": node.store.counts().get("pending", 0)}
 
     @app.get("/api/events", dependencies=D)
-    def events(limit: int = 100, offset: int = 0):
+    async def events(limit: int = 100, offset: int = 0):
         return node.store.event_rows(min(limit, 500), offset)
 
     @app.get("/api/events/{eid}", dependencies=D)
-    def event(eid: str):
+    async def event(eid: str):
         env = node.store.get_event(eid)
         if env is None:
             raise HTTPException(404, "unknown event")
         return env.to_dict() | {"acked_by": node.store.acked_by(eid)}
 
     @app.get("/api/delivery", dependencies=D)
-    def delivery():
+    async def delivery():
         return node.store.delivery_states(node.node_id)
 
     @app.get("/api/security", dependencies=D)
-    def security():
+    async def security():
         st = node.state()
         return {"node_id": node.node_id, "fingerprint": node.status()["fingerprint"], "role": node.replica.role,
                 "group": node.group.to_dict(), "members": st["members"], "alerts": st["alerts"],
@@ -334,7 +342,7 @@ def create_app(node, token: str | None = None) -> FastAPI:
                 "ingest": node.replica.stats.to_dict()}
 
     @app.get("/api/agents", dependencies=D)
-    def agents():
+    async def agents():
         return {"agents": node.agents.describe() if node.agents else [], "trace": list(node.agents.trace) if node.agents else []}
 
     @app.post("/api/agents/{agent}/{action}", dependencies=D)
@@ -350,11 +358,11 @@ def create_app(node, token: str | None = None) -> FastAPI:
             raise HTTPException(403, str(exc))
 
     @app.get("/api/schemas")
-    def schemas():
+    async def schemas():
         return export_json_schemas()
 
     @app.get("/api/benchmarks", dependencies=D)
-    def benchmarks():
+    async def benchmarks():
         out = []
         if BENCH_DIR.exists():
             for p in sorted(BENCH_DIR.glob("*.json")):
@@ -366,7 +374,7 @@ def create_app(node, token: str | None = None) -> FastAPI:
                 "note": "measured results written by benchmarks/run_all.py; nothing here is hand-entered"}
 
     @app.get("/api/vision", dependencies=D)
-    def vision():
+    async def vision():
         return node.detector.info() if node.detector else {"available": False, "reason": "no detector"}
 
     @app.post("/api/vision/detect", dependencies=D)
@@ -382,7 +390,7 @@ def create_app(node, token: str | None = None) -> FastAPI:
             raise HTTPException(503, str(exc))
 
     @app.get("/api/export", dependencies=D)
-    def export(redact: bool = True):
+    async def export(redact: bool = True):
         """Redacted demo log: coordinates rounded to ~1 km, free text removed."""
         rows = []
         for env in node.store.events("applied"):
@@ -401,7 +409,7 @@ def create_app(node, token: str | None = None) -> FastAPI:
 
     # ------------------------------------------------------------------ write
     @app.post("/api/reports", dependencies=D)
-    def report(r: ReportIn):
+    async def report(r: ReportIn):
         p = {"category": r.category, "title": r.title, "description": r.description,
              "location": _loc(r.lat, r.lon, r.accuracy_m, r.location_source, r.location_label), "severity": r.severity,
              "people_affected": r.people_affected, "needs": r.needs, "observed_at": int(time.time() * 1000),
@@ -409,49 +417,49 @@ def create_app(node, token: str | None = None) -> FastAPI:
         return act(node.create, E.INCIDENT_CREATED, p, priority=Priority.CRITICAL if r.severity >= 5 else Priority.HIGH)
 
     @app.post("/api/observations", dependencies=D)
-    def observe(o: ObservationIn):
+    async def observe(o: ObservationIn):
         p = {"incident_id": o.incident_id, "category": o.category, "description": o.description,
              "location": _loc(o.lat, o.lon, o.accuracy_m), "observed_at": int(time.time() * 1000),
              "reported_urgency": o.reported_urgency, "source_type": "human", "stance": o.stance, "synthetic": o.synthetic}
         return act(node.create, E.INCIDENT_OBSERVATION, p, priority=Priority.HIGH)
 
     @app.post("/api/incidents/{iid}/update", dependencies=D)
-    def update_incident(iid: str, u: IncidentUpdateIn):
+    async def update_incident(iid: str, u: IncidentUpdateIn):
         return act(node.update_incident, iid, **u.model_dump(exclude_none=True))
 
     @app.post("/api/resources", dependencies=D)
-    def add_resource(r: ResourceIn):
+    async def add_resource(r: ResourceIn):
         p = {"resource_id": r.resource_id, "resource_type": r.resource_type, "name": r.name, "capacity": r.capacity,
              "available": r.available, "location": _loc(r.lat, r.lon, r.accuracy_m, "gps"), "capabilities": [],
              "constraints": "", "synthetic": r.synthetic}
         return act(node.create, E.RESOURCE_ADVERTISEMENT, p, priority=Priority.HIGH)
 
     @app.post("/api/resources/{rid}/update", dependencies=D)
-    def update_resource(rid: str, u: ResourceUpdateIn):
+    async def update_resource(rid: str, u: ResourceUpdateIn):
         return act(node.update_resource, rid, **u.model_dump(exclude_none=True))
 
     @app.post("/api/roads/{sid}", dependencies=D)
-    def road(sid: str, r: RoadIn):
+    async def road(sid: str, r: RoadIn):
         return act(node.report_road, sid, r.status, r.note)
 
     @app.post("/api/assignments/approve", dependencies=D)
-    def approve(a: ApproveIn):
+    async def approve(a: ApproveIn):
         return act(node.approve, a.incident_id, a.resource_id, a.units, a.assignment_id, a.note)
 
     @app.post("/api/assignments/{aid}/cancel", dependencies=D)
-    def cancel(aid: str, c: CancelIn):
+    async def cancel(aid: str, c: CancelIn):
         return act(node.create, E.ASSIGNMENT_CANCELLED, {"assignment_id": aid, "reason": c.reason}, priority=Priority.CRITICAL)
 
     @app.post("/api/links", dependencies=D)
-    def link(l: LinkIn):
+    async def link(l: LinkIn):
         return act(node.create, E.OBSERVATION_LINKED, l.model_dump())
 
     @app.post("/api/links/{lid}/unlink", dependencies=D)
-    def unlink(lid: str, c: CancelIn):
+    async def unlink(lid: str, c: CancelIn):
         return act(node.create, E.OBSERVATION_UNLINKED, {"link_event_id": lid, "rationale": c.reason})
 
     @app.post("/api/conflicts/resolve", dependencies=D)
-    def resolve(r: ResolveIn):
+    async def resolve(r: ResolveIn):
         return act(node.resolve_conflict, r.conflict_key, r.chosen_event_id, r.note)
 
     @app.post("/api/peers/connect", dependencies=D)
@@ -461,12 +469,12 @@ def create_app(node, token: str | None = None) -> FastAPI:
         return {"connected": ok}
 
     @app.post("/api/participation", dependencies=D)
-    def participation(paused: bool):
+    async def participation(paused: bool):
         node.pause(paused)
         return {"paused": node.paused}
 
     @app.post("/api/demo/partition", dependencies=D)
-    def partition(p: PartitionIn):
+    async def partition(p: PartitionIn):
         """DEMO fault injection: this node treats the listed peers as out of radio range."""
         if not node.config.demo_mode:
             raise HTTPException(403, "fault injection only in demo mode")

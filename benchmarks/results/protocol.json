@@ -1,0 +1,23 @@
+{
+  "name": "protocol",
+  "title": "Protocol, crypto and storage throughput",
+  "kind": "measured-local",
+  "generated_at": "2026-12-10T05:10:34+00:00",
+  "environment": {
+    "platform": "Linux-6.18.44-fc-v1478-x86_64-with-glibc2.39",
+    "python": "3.13.18",
+    "cpu_count": 4,
+    "processor": "x86_64"
+  },
+  "results": {
+    "events": 1000,
+    "create_sign_persist_per_s": 4318,
+    "ingest_validate_verify_persist_per_s": 3928,
+    "duplicate_rejection_per_s": 17538,
+    "ed25519_sign_per_s": 25611,
+    "ed25519_verify_per_s": 8162,
+    "incident_envelope_bytes_median": 774.0,
+    "full_state_rebuild_ms_1000_events": 24.3
+  },
+  "notes": "SQLite synchronous=FULL; in-memory database for this test (file-backed durability measured separately)."
+}

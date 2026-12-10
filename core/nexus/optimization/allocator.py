@@ -29,6 +29,7 @@ from typing import Any
 from ..geo.routing import MODE_FOR_RESOURCE, SPEEDS, RoadGraph, haversine_m
 
 UNMET_PENALTY_MIN = 240.0  # an unmet unit "costs" four hours of urgency-weighted delay
+COST_SCALE = 100_000       # OR-Tools needs integer costs; large scale keeps rounding error negligible
 
 
 @dataclass
@@ -223,10 +224,10 @@ class Allocator:
             mcf.add_arc_with_capacity_and_unit_cost(S, rn(i), s.units, 0)
         for (i, j), c in cand.items():
             if c.feasible:
-                cost = int(round(self._cost(demands[j], c) * 100))
+                cost = int(round(self._cost(demands[j], c) * COST_SCALE))
                 arcs[mcf.add_arc_with_capacity_and_unit_cost(rn(i), dn(j), demands[j].units, cost)] = (i, j)
         for j, d in enumerate(demands):
-            mcf.add_arc_with_capacity_and_unit_cost(S, dn(j), d.units, int(round(d.urgency * UNMET_PENALTY_MIN * 100)))
+            mcf.add_arc_with_capacity_and_unit_cost(S, dn(j), d.units, int(round(d.urgency * UNMET_PENALTY_MIN * COST_SCALE)))
             mcf.add_arc_with_capacity_and_unit_cost(dn(j), T, d.units, 0)
         mcf.set_node_supply(S, total)
         mcf.set_node_supply(T, -total)
