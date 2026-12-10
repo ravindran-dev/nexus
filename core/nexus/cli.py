@@ -92,9 +92,26 @@ def cmd_node(a) -> None:
     asyncio.run(main())
 
 
+def _busy_ports(ports: list[int], host: str = "127.0.0.1") -> list[int]:
+    import socket
+    busy = []
+    for p in ports:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # same as asyncio's server: ignore TIME_WAIT
+            try:
+                s.bind((host, p))
+            except OSError:
+                busy.append(p)
+    return busy
+
+
 def cmd_demo(a) -> None:
     from .networking.transports import TcpTransport
     from .scenario import ScenarioRunner, bootstrap_group, save_bootstrap
+    busy = _busy_ports([a.port + i for i in range(4)] + [a.api_port + i for i in range(4)])
+    if busy:
+        sys.exit(f"Ports already in use: {', '.join(map(str, busy))}. Another NEXUS demo is probably still running.\n"
+                 f"Stop it (Ctrl+C in its terminal, or: pkill -f 'nexus demo'), or pick other ports with --port / --api-port.")
     base = Path(a.base)
     if a.reset and base.exists():
         shutil.rmtree(base)
