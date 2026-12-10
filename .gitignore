@@ -13,3 +13,4 @@ benchmarks/results/*.tmp
 apps/android/.gradle/
 apps/android/build/
 apps/android/**/build/
+apps/android/.kotlin/
