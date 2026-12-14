@@ -199,6 +199,9 @@ fun Waiting(s: UiState) {
 // ---------------------------------------------------------------- main shell
 enum class Tab { Map, Incidents, Devices }
 
+/** "Route here" pressed on an incident screen: Main switches to the map, MapScreen opens the route panel. */
+object Nav { var routeTo by mutableStateOf<String?>(null) }
+
 @Composable
 fun Main(s: UiState) {
     var tab by rememberSaveable { mutableStateOf(Tab.Map) }
@@ -206,6 +209,7 @@ fun Main(s: UiState) {
     val flash = remember { Flash() }
     LaunchedEffect(flash.at) { if (flash.msg != null) { delay(4500); flash.msg = null } }
     BackHandler(openIncident != null) { openIncident = null }
+    LaunchedEffect(Nav.routeTo) { if (Nav.routeTo != null) { tab = Tab.Map; openIncident = null } }
     Column(Modifier.fillMaxSize()) {
         // top bar
         Row(Modifier.fillMaxWidth().background(C.surface).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -241,7 +245,8 @@ fun Main(s: UiState) {
 }
 
 // ---------------------------------------------------------------- map + inline panels
-sealed interface Panel { data object Hint : Panel; data object Report : Panel; data object Resource : Panel; data class Road(val seg: Segment) : Panel; data class Inc(val id: String) : Panel }
+sealed interface Panel { data object Hint : Panel; data object Report : Panel; data object Resource : Panel; data class Road(val seg: Segment) : Panel
+    data class Inc(val id: String) : Panel; data class Route(val id: String) : Panel }
 
 @Composable
 fun MapScreen(s: UiState, flash: Flash, open: (String) -> Unit) {
@@ -251,20 +256,33 @@ fun MapScreen(s: UiState, flash: Flash, open: (String) -> Unit) {
     LaunchedEffect(Unit) { withContext(Dispatchers.Default) { runCatching { RoadMap.load(ctx) } }.onSuccess { map = it }.onFailure { mapErr = "Offline map could not be loaded (${it.message}). Reporting still works with My location." } }
     var panel by remember { mutableStateOf<Panel>(Panel.Hint) }
     var picked by remember { mutableStateOf<Loc?>(null) }
-    val picking = panel == Panel.Report || panel == Panel.Resource
+    val routing = panel as? Panel.Route
+    val picking = panel == Panel.Report || panel == Panel.Resource || routing != null
+    var mode by remember { mutableStateOf("vehicle") }
+    LaunchedEffect(Nav.routeTo) { Nav.routeTo?.let { id -> picked = null
+        mode = if (s.graph?.incidents?.get(id)?.needs?.value.orEmpty().any { it.type == "boat" }) "boat" else "vehicle"
+        panel = Panel.Route(id); Nav.routeTo = null } }
+    val target = routing?.let { s.graph?.incidents?.get(it.id) }
+    val roadStatus = s.graph?.roads?.values?.mapNotNull { r -> r.status.value?.let { r.segmentId to it } }?.toMap().orEmpty()
+    val route by produceState<RouteResult>(RouteResult.None, map, picked, mode, target?.loc, roadStatus) {
+        val m = map; val p = picked; val t = target
+        value = if (m == null || p == null || t == null) RouteResult.None else withContext(Dispatchers.Default) {
+            Router.route(m, m.x(p.lon), m.y(p.lat), m.x(t.loc.lon), m.y(t.loc.lat), mode, roadStatus)?.let { RouteResult.Found(it) } ?: RouteResult.NoRoute }
+    }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val m = map
             if (m == null) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 mapErr?.let { Text(it, color = C.muted, textAlign = TextAlign.Center) } ?: CircularProgressIndicator(color = C.teal) }
-            else NexusMap(m, s.graph, if (picking) picked else null, (panel as? Panel.Road)?.seg?.id, (panel as? Panel.Inc)?.id, picking, Modifier.fillMaxSize()) { t ->
+            else NexusMap(m, s.graph, if (picking) picked else null, (panel as? Panel.Road)?.seg?.id, (panel as? Panel.Inc)?.id ?: routing?.id, picking, Modifier.fillMaxSize(),
+                route = (route as? RouteResult.Found)?.r?.takeIf { routing != null }) { t ->
                 when (t) {
-                    is MapTap.Incident -> panel = Panel.Inc(t.id)
+                    is MapTap.Incident -> if (routing == null) panel = Panel.Inc(t.id)
                     is MapTap.Road -> panel = Panel.Road(t.segment)
                     is MapTap.Point -> { picked = t.loc; if (!picking) panel = Panel.Report }
                 }
             }
-            Text(if (picking) "Tap the map to set the location" else "Tap a road to set its status · tap the map to report",
+            Text(if (routing != null) "Tap the map where you start" else if (picking) "Tap the map to set the location" else "Tap a road to set its status · tap the map to report",
                 fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = C.text2, modifier = Modifier.padding(10.dp).clip(RoundedCornerShape(8.dp)).background(C.surface.copy(alpha = .9f)).padding(horizontal = 10.dp, vertical = 6.dp))
             m?.let { Text("${it.name} · ${it.license}", fontSize = 10.sp, color = C.muted, modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)) }
         }
@@ -275,7 +293,8 @@ fun MapScreen(s: UiState, flash: Flash, open: (String) -> Unit) {
                 Panel.Report -> ReportForm(s, picked, { picked = it }, flash, onCancel = { panel = Panel.Hint; picked = null }) { id -> picked = null; panel = Panel.Inc(id) }
                 Panel.Resource -> ResourceForm(picked, { picked = it }, flash, onCancel = { panel = Panel.Hint; picked = null }) { picked = null; panel = Panel.Hint }
                 is Panel.Road -> RoadPanel(s, p.seg, flash) { panel = Panel.Hint }
-                is Panel.Inc -> s.graph?.incidents?.get(p.id)?.let { IncSummary(it, { open(it.id) }) { panel = Panel.Hint } } ?: run { panel = Panel.Hint }
+                is Panel.Inc -> s.graph?.incidents?.get(p.id)?.let { IncSummary(it, { open(it.id) }, { picked = null; panel = Panel.Route(it.id) }) { panel = Panel.Hint } } ?: run { panel = Panel.Hint }
+                is Panel.Route -> target?.let { RoutePanel(it, picked, { picked = it }, mode, { mode = it }, route) { picked = null; panel = Panel.Inc(it.id) } } ?: run { panel = Panel.Hint }
             }
         }
     }
@@ -304,14 +323,14 @@ fun currentLocation(ctx: Context, cb: (Loc?) -> Unit) {
     else @Suppress("DEPRECATION") lm.requestSingleUpdate(provider, { done(it) }, ctx.mainLooper)
 }
 
-@Composable fun LocRow(picked: Loc?, onLoc: (Loc) -> Unit, onErr: (String) -> Unit) {
+@Composable fun LocRow(picked: Loc?, onLoc: (Loc) -> Unit, empty: String = "Tap the map to set the location", onErr: (String) -> Unit) {
     val ctx = LocalContext.current
     var busy by remember { mutableStateOf(false) }
     val get = { busy = true; currentLocation(ctx) { busy = false; if (it == null) onErr("No GPS fix. Tap the map instead.") else onLoc(it) } }
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) get() else onErr("Location permission denied. Tap the map instead.") }
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).border(1.dp, if (picked != null) C.teal.copy(alpha = .5f) else C.border, RoundedCornerShape(10.dp)).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(picked?.let { "📍 %.5f, %.5f · ±%d m · %s".format(it.lat, it.lon, it.accuracyM, if (it.source == "gps") "GPS" else "picked on map") } ?: "Tap the map to set the location",
+        Text(picked?.let { "📍 %.5f, %.5f · ±%d m · %s".format(it.lat, it.lon, it.accuracyM, if (it.source == "gps") "GPS" else "picked on map") } ?: empty,
             fontSize = 13.sp, color = if (picked != null) C.text else C.muted, modifier = Modifier.weight(1f))
         TextButton({ if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) get() else perm.launch(Manifest.permission.ACCESS_FINE_LOCATION) }, enabled = !busy) {
             Text(if (busy) "Locating…" else "My location") }
@@ -385,14 +404,49 @@ fun RoadPanel(s: UiState, seg: Segment, flash: Flash, close: () -> Unit) {
                 shape = RoundedCornerShape(10.dp), colors = ButtonDefaults.outlinedButtonColors(containerColor = if (on) C.teal.copy(alpha = .15f) else Color.Transparent, contentColor = if (on) C.teal else C.text)) { Text(l) }
         } }
     }
-    Muted("Every device routes boats and vehicles around roads reported blocked or flooded.", 12)
+    Muted("Routes on every phone and laptop avoid roads reported blocked or flooded.", 12)
 }
 
-@Composable fun IncSummary(i: Incident, open: () -> Unit, close: () -> Unit) {
+@Composable fun IncSummary(i: Incident, open: () -> Unit, routeHere: () -> Unit, close: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) { Text(i.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); TextButton(close) { Text("Close", color = C.muted) } }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { SevBadge(i.sev); SourcesBadge(i); Badge(pretty(i.st), C.muted) }
     Spacer(Modifier.height(6.dp)); Muted("${pretty(i.category)} · ${age(i.createdAt)} · by ${Engine.nameOf(i.createdBy)}", 12)
-    Spacer(Modifier.height(10.dp)); Button(open, Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) { Text("Open details") }
+    Spacer(Modifier.height(10.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Button(routeHere, Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(10.dp)) { Text("Route here", fontWeight = FontWeight.Bold, maxLines = 1) }
+        OutlinedButton(open, Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(10.dp)) { Text("Details", maxLines = 1) }
+    }
+}
+
+sealed interface RouteResult { data object None : RouteResult; data object NoRoute : RouteResult; data class Found(val r: Route) : RouteResult }
+
+@Composable fun RoutePanel(i: Incident, start: Loc?, setStart: (Loc) -> Unit, mode: String, setMode: (String) -> Unit, result: RouteResult, close: () -> Unit) {
+    var err by remember { mutableStateOf<String?>(null) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Muted("Route to", 12); Text(i.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        TextButton(close) { Text("Close", color = C.muted) } }
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("walk" to "On foot", "vehicle" to "Vehicle", "boat" to "Boat").forEach { (k, l) ->
+            FilterChip(mode == k, { setMode(k) }, { Text(l) }, Modifier.weight(1f),
+                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = C.teal.copy(alpha = .18f), selectedLabelColor = C.teal)) }
+    }
+    Spacer(Modifier.height(8.dp))
+    LocRow(start, { err = null; setStart(it) }, empty = "Tap the map where you start") { err = it }
+    ErrorText(err)
+    Spacer(Modifier.height(10.dp))
+    when (result) {
+        RouteResult.None -> Muted("Set where you start to see a route that avoids roads reported blocked${if (mode == "vehicle") " or flooded" else ""}.", 13)
+        RouteResult.NoRoute -> Text("No ${if (mode == "walk") "walking" else mode} route avoids the roads reported blocked${if (mode == "vehicle") " or flooded" else ""}. Try ${if (mode == "boat") "another start point" else "Boat"}.", color = C.red, fontSize = 14.sp)
+        is RouteResult.Found -> {
+            val r = result.r; val min = (r.travelS / 60).let { if (it < 1) "<1" else "%.0f".format(it) }
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(if (r.distanceM >= 1000) "%.1f km".format(r.distanceM / 1000) else "%.0f m".format(r.distanceM), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(10.dp)); Text("about $min min · ${r.segments.size} road segments", color = C.text2, fontSize = 14.sp, modifier = Modifier.padding(bottom = 3.dp)) }
+            r.warnings.forEach { Text("⚠ $it", color = C.amber, fontSize = 13.sp) }
+            Spacer(Modifier.height(4.dp)); Muted("Uses only the road reports this phone has received. Not verified safe.", 12)
+        }
+    }
 }
 @Composable fun SevBadge(n: Long) = Badge("$n ${SEV[n.toInt()]}", MapColors.sev[n] ?: C.muted)
 @Composable fun SourcesBadge(i: Incident) = when {
@@ -432,6 +486,7 @@ fun IncidentDetail(s: UiState, i: Incident, flash: Flash, back: () -> Unit) {
         TextButton(back, contentPadding = PaddingValues(0.dp)) { Text("← Back", color = C.muted) }
         Text(i.title, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { SevBadge(i.sev); SourcesBadge(i); Badge(pretty(i.category), C.muted); Badge(pretty(i.st), C.muted) }
+        Button({ Nav.routeTo = i.id }, Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(10.dp)) { Text("Route here", fontWeight = FontWeight.Bold) }
         if (i.conflicted) Text("Two devices changed this at the same time. A coordinator resolves it on the laptop.", color = C.red, fontSize = 13.sp)
         Card {
             listOfNotNull(i.description.takeIf { it.isNotBlank() }?.let { "Details" to it }, "Reported" to "${age(i.createdAt)} by ${Engine.nameOf(i.createdBy)}",

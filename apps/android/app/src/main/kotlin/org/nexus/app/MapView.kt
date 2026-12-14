@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -35,9 +36,10 @@ import org.nexus.core.Loc
 import kotlin.math.cos
 import kotlin.math.hypot
 
-class Segment(val id: String, val name: String, val arterial: Boolean, val floodProne: Boolean, val lengthM: Long, val pts: FloatArray)
+/** A road segment between graph nodes [a] and [b] (indices into RoadMap.nx/ny); pts run from a to b. */
+class Segment(val id: String, val name: String, val arterial: Boolean, val floodProne: Boolean, val lengthM: Long, val pts: FloatArray,
+              val a: Int, val b: Int)
 
-/** The bundled OpenStreetMap road graph (Velachery, Chennai), projected to local metres (equirectangular). */
 /** Equirectangular projection to local metres around (lat0, lon0); accurate to <0.1% over a few km. */
 class Projection(private val lat0: Double, private val lon0: Double) {
     private val k = 111_320.0
@@ -48,8 +50,9 @@ class Projection(private val lat0: Double, private val lon0: Double) {
     fun lon(x: Float) = lon0 + x / (k * cosl)
 }
 
+/** The bundled OpenStreetMap road graph (Velachery, Chennai), projected to local metres. */
 class RoadMap(val name: String, val license: String, val segments: List<Segment>, val water: List<Pair<FloatArray, Boolean>>,
-              private val proj: Projection) {
+              private val proj: Projection, val nx: FloatArray, val ny: FloatArray) {
     fun x(lon: Double) = proj.x(lon)
     fun y(lat: Double) = proj.y(lat)
     fun lat(y: Float) = proj.lat(y)
@@ -94,6 +97,7 @@ class RoadMap(val name: String, val license: String, val segments: List<Segment>
             // nodes: [{id, lat, lon}] (same file the laptop's RoadGraph.from_dict reads)
             val nodes = (d["nodes"] as List<*>).associate { n -> n as Map<*, *>
                 n["id"] as String to listOf((n["lat"] as Number).toDouble(), (n["lon"] as Number).toDouble()) }
+            val index = nodes.keys.withIndex().associate { (i, k) -> k to i }
             val lats = nodes.values.map { it[0] }
             val lons = nodes.values.map { it[1] }
             val lat0 = (lats.min() + lats.max()) / 2; val lon0 = (lons.min() + lons.max()) / 2
@@ -104,13 +108,15 @@ class RoadMap(val name: String, val license: String, val segments: List<Segment>
             val segs = (d["segments"] as List<*>).map { s -> s as Map<*, *>
                 val geom = (s["geom"] as? List<*>) ?: listOf(nodes[s["a"]], nodes[s["b"]])
                 Segment(s["id"] as String, s["name"] as? String ?: "Unnamed road", s["class"] == "arterial", s["flood_prone"] == true,
-                    (s["length_m"] as? Number)?.toLong() ?: 0, proj(geom))
+                    (s["length_m"] as? Number)?.toLong() ?: 0, proj(geom), index.getValue(s["a"] as String), index.getValue(s["b"] as String))
             }
             val water = (d["water"] as? List<*>).orEmpty().map { w -> val l = w as List<*>
                 val f = l.first() as List<*>; val z = l.last() as List<*>
                 proj(l) to (l.size > 3 && f[0] == z[0] && f[1] == z[1])
             }
-            return RoadMap(d["name"] as? String ?: "Map", d["license"] as? String ?: "© OpenStreetMap contributors", segs, water, tmp)
+            val nx = FloatArray(nodes.size); val ny = FloatArray(nodes.size)
+            nodes.forEach { (k, v) -> val i = index.getValue(k); nx[i] = tmp.x(v[1]); ny[i] = tmp.y(v[0]) }
+            return RoadMap(d["name"] as? String ?: "Map", d["license"] as? String ?: "© OpenStreetMap contributors", segs, water, tmp, nx, ny)
         }
     }
 }
@@ -118,7 +124,7 @@ class RoadMap(val name: String, val license: String, val segments: List<Segment>
 object MapColors {
     val bg = Color(0xFF0A1020); val water = Color(0xFF173357); val waterLine = Color(0xFF2B5C93)
     val street = Color(0xFF34425C); val arterial = Color(0xFF5B6B88)
-    val blocked = Color(0xFFFF5A67); val flooded = Color(0xFF5AA9FF); val passable = Color(0xFF3DDC84)
+    val blocked = Color(0xFFFF5A67); val flooded = Color(0xFF5AA9FF); val passable = Color(0xFF3DDC84); val route = Color(0xFFB794FF)
     val sev = mapOf(5L to Color(0xFFFF5A67), 4L to Color(0xFFFF8A4C), 3L to Color(0xFFFFB547), 2L to Color(0xFF8B97AD), 1L to Color(0xFF8B97AD))
 }
 
@@ -130,7 +136,7 @@ sealed interface MapTap {
 
 @Composable
 fun NexusMap(map: RoadMap, graph: GraphState?, picked: Loc?, selectedRoad: String?, selectedIncident: String?, picking: Boolean,
-             modifier: Modifier = Modifier, onTap: (MapTap) -> Unit) {
+             modifier: Modifier = Modifier, route: Route? = null, onTap: (MapTap) -> Unit) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember { mutableFloatStateOf(0f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -177,6 +183,10 @@ fun NexusMap(map: RoadMap, graph: GraphState?, picked: Loc?, selectedRoad: Strin
                 val seg = map.byId[r.segmentId] ?: return@forEach
                 val c = when (r.status.value) { "blocked" -> MapColors.blocked; "flooded" -> MapColors.flooded; "passable" -> MapColors.passable; else -> null } ?: return@forEach
                 drawPath(map.path(seg.pts), c, style = Stroke(5f / s, cap = StrokeCap.Round))
+            }
+            route?.let { r ->
+                drawPath(map.path(r.pts), Color(0xFF0A1020), style = Stroke(9f / s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(map.path(r.pts), MapColors.route, style = Stroke(5.5f / s, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
             selectedRoad?.let { map.byId[it] }?.let { drawPath(map.path(it.pts), Color(0xFF2EE6C5), style = Stroke(6f / s, cap = StrokeCap.Round)) }
         }
