@@ -1,9 +1,9 @@
 package org.nexus.app
 
+import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,12 +36,16 @@ data class UiState(
     val events: Int = 0,
     val waitingToSend: Int = 0,
     val tick: Long = 0,
+    val serviceError: String? = null,
 )
 
 class NexusApp : Application() {
     override fun onCreate() { super.onCreate(); Engine.init(this) }
 }
 
+// Engine lives as long as the process and holds only the Application context (never an
+// Activity), so lint's StaticFieldLeak warning does not apply here.
+@SuppressLint("StaticFieldLeak")
 object Engine {
     private lateinit var ctx: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -52,8 +56,13 @@ object Engine {
     private var refreshJob: Job? = null
     private val cfgFile get() = File(ctx.filesDir, "node.json")
 
+    /** True while an activity is on screen: only then is the UI refreshed periodically. */
+    @Volatile private var visible = false
+    /** Set when Android refused to start the background service (Android 12+ from background). */
+    @Volatile var serviceError: String? = null; private set
+
     fun init(app: Context) {
-        ctx = app
+        ctx = app.applicationContext
         val cfg = readCfg()
         identity = (cfg["seed"] as? String)?.let { Identity.fromSeedHex(it) } ?: Identity.generate().also { writeCfg(cfg + ("seed" to it.seedHex())) }
         val g = (cfg["group"] as? Map<*, *>)?.let { GroupConfig.fromMap(it) }
@@ -80,11 +89,26 @@ object Engine {
         node = n
         n.onChange { requestRefresh() }
         n.start()
-        val i = Intent(ctx, NodeService::class.java)
-        if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+        startService()
         refresh()
-        // Periodic refresh keeps "connected" and ages current even when nothing new arrives.
-        scope.launch { while (node === n) { delay(3000); refresh() } }
+        // Periodic refresh keeps "connected" and ages current while someone is looking at the
+        // screen. In the background the node still syncs; only the UI snapshot stops (saves CPU).
+        scope.launch { while (node === n) { delay(3000); if (visible) refresh() } }
+    }
+
+    /** Keep the node alive in the background. Android 12+ refuses this while the app is not
+     *  visible (e.g. the process was restarted by the system): record it and retry on the next onStart. */
+    private fun startService() {
+        try { ctx.startForegroundService(Intent(ctx, NodeService::class.java)); serviceError = null }
+        catch (e: IllegalStateException) { serviceError = "Background sync paused until the app is opened (${e.javaClass.simpleName})" }
+        catch (e: SecurityException) { serviceError = "Background sync not allowed: ${e.message}" }
+    }
+
+    /** Called from MainActivity.onStart/onStop. */
+    fun setVisible(v: Boolean) {
+        visible = v
+        if (v) { if (node != null && serviceError != null) startService(); refresh() }
+        node?.setForeground(v)
     }
 
     /** Leave the group: stop the node and forget group data (the device identity is kept). */
@@ -116,8 +140,8 @@ object Engine {
             role = n.replica.role, joinState = n.joinState,
             peers = n.peers().map { PeerView(it.peerId, n.nameOf(it.peerId).let { nm -> if (nm == it.peerId.take(8)) it.peerName ?: nm else nm }, it.address) },
             graph = g, events = n.log.count(),
-            waitingToSend = n.log.events("applied").count { it.origin == n.nodeId && n.deliveredTo(it) == 0 },
-            tick = System.currentTimeMillis())
+            waitingToSend = n.log.countUnacked(n.nodeId),
+            tick = System.currentTimeMillis(), serviceError = serviceError)
     }
 
     fun nameOf(id: String) = node?.nameOf(id) ?: id.take(8)
