@@ -1,0 +1,55 @@
+{
+  "checks": {
+    "double_reservation_contested_everywhere": true,
+    "duplicates_suggested_not_merged": true,
+    "identical_state_everywhere": true,
+    "initial_reports_reach_far_end": true,
+    "no_event_lost": true,
+    "partition_really_split": true,
+    "resolution_in_audit_timeline": true,
+    "resolution_then_owner_confirms": true,
+    "restart_loses_nothing": true,
+    "unauthorised_not_applied": true
+  },
+  "environment": {
+    "data": "SYNTHETIC",
+    "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
+    "python": "3.13.18",
+    "transport": "in-process memory links (no radio)"
+  },
+  "final": {
+    "digests": {
+      "A - Control Room": "1fe6ef3b55b94dcd",
+      "B - Volunteer Relay": "1fe6ef3b55b94dcd",
+      "C - Field Responder": "1fe6ef3b55b94dcd",
+      "D - Zone Coordinator": "1fe6ef3b55b94dcd"
+    },
+    "events_per_device": {
+      "A - Control Room": 84,
+      "B - Volunteer Relay": 84,
+      "C - Field Responder": 84,
+      "D - Zone Coordinator": 84
+    },
+    "missing_created_events": {
+      "A - Control Room": 0,
+      "B - Volunteer Relay": 0,
+      "C - Field Responder": 0,
+      "D - Zone Coordinator": 0
+    }
+  },
+  "result": "PASS",
+  "seed": 2015,
+  "steps": {
+    "duplicate_suggestions": 5,
+    "duplicate_true_positives": 5,
+    "heal_convergence_s": 0.657,
+    "initial_sync_s": 0.391,
+    "restart_catch_up_s": 1.103,
+    "unauthorised": {
+      "local_approval": "refused: role rescue_volunteer may not approve assignments",
+      "outsider": "pending",
+      "role_violation": "rejected:unauthorized"
+    }
+  },
+  "wall_s": 5.05
+}

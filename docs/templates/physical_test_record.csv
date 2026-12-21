@@ -1,0 +1,2 @@
+case,configuration,device_id,model,ram_gb,os_version,security_patch,git_commit,apk_sha256,network,band_ghz,rssi_dbm,distance_m,clock_offset_ms,start_time,end_time,events_sent,events_received,first_delivery_s,recovery_s,digest_match,battery_start_pct,battery_end_pct,charging,temp_start_c,temp_end_c,ram_mb,failures,result,notes
+P1,B,,,,,,,,,,,,,,,,,,,,,,,,,,,NOT RUN,

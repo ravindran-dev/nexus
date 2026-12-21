@@ -1,0 +1,116 @@
+{
+ "kind": "simulation",
+ "note": "in-process, in-memory links; not a radio or device measurement",
+ "at": "2026-12-21T13:11:41+00:00",
+ "steps": [
+  {
+   "step": "1 resident reports while alone",
+   "saved": true,
+   "acknowledged_by": [],
+   "relayed": false,
+   "delivered_to": [],
+   "verification": null,
+   "confirmed": false,
+   "authors_view": "local_only"
+  },
+  {
+   "step": "2 volunteer in range of resident",
+   "saved": true,
+   "acknowledged_by": [
+    "V"
+   ],
+   "relayed": false,
+   "delivered_to": [],
+   "verification": null,
+   "confirmed": false,
+   "authors_view": "peer_acknowledged"
+  },
+  {
+   "step": "3 volunteer reaches north coordinator",
+   "seconds": 1.77,
+   "hops_at_C1": 2,
+   "saved": true,
+   "acknowledged_by": [
+    "V"
+   ],
+   "relayed": true,
+   "delivered_to": [
+    "C1"
+   ],
+   "verification": "unverified",
+   "confirmed": false,
+   "authors_view": "peer_acknowledged"
+  },
+  {
+   "step": "4 duplicate report",
+   "duplicate_suggested": true,
+   "incidents_at_C1": 2
+  },
+  {
+   "step": "6 partition: both coordinators book boat-1",
+   "north_at_C1": "awaiting_owner",
+   "south_at_C2": "confirmed"
+  },
+  {
+   "step": "7 volunteer phone crash + restart",
+   "events_before": 13,
+   "events_after": 13
+  },
+  {
+   "step": "8 groups reconnect",
+   "seconds_to_identical_state": 1.68,
+   "north": "contested",
+   "south": "contested",
+   "conflicts": 1
+  },
+  {
+   "step": "9 human resolution and recovery",
+   "assignments": {
+    "asg-south": "confirmed",
+    "asg-north": "cancelled"
+   },
+   "roof": {
+    "saved": true,
+    "acknowledged_by": [
+     "V"
+    ],
+    "relayed": true,
+    "delivered_to": [
+     "C1",
+     "C2"
+    ],
+    "verification": "unverified",
+    "confirmed": false,
+    "authors_view": "peer_acknowledged"
+   },
+   "underpass": {
+    "saved": true,
+    "acknowledged_by": [
+     "O",
+     "C1"
+    ],
+    "relayed": true,
+    "delivered_to": [
+     "C1",
+     "C2"
+    ],
+    "verification": "unverified",
+    "confirmed": true,
+    "authors_view": "peer_acknowledged"
+   }
+  }
+ ],
+ "checks": {
+  "1_saved_not_sent": true,
+  "2_acknowledged_not_delivered": true,
+  "3_delivered_but_author_cannot_know": true,
+  "4_duplicate_suggested_not_merged": true,
+  "6_unaccepted_booking_never_confirmed": true,
+  "7_crash_keeps_reports": true,
+  "8_double_booking_flagged": true,
+  "9_all_devices_agree": true,
+  "9_rooftop_not_falsely_confirmed": true,
+  "9_underpass_confirmed": true
+ },
+ "passed": true
+}
