@@ -1,0 +1,166 @@
+{
+ "name": "dedup_eval",
+ "kind": "measured-local (synthetic labelled data)",
+ "generated_at": "2026-12-20T16:22:22+00:00",
+ "config": {
+  "distance_m": 100.0,
+  "window_ms": 600000,
+  "threshold": 0.6,
+  "tau_ms": 21600000,
+  "stale_after_ms": 7200000,
+  "model_weight": 0.7,
+  "max_uncertainty_credit_m": 200.0,
+  "vague_location_penalty": true
+ },
+ "splits": {
+  "seeds": {
+   "train": [
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "validation": [
+    21,
+    22,
+    23,
+    24,
+    25
+   ],
+   "test": [
+    101,
+    202,
+    303,
+    404,
+    505
+   ]
+  },
+  "clean_gps": {
+   "train": {
+    "precision": 0.997,
+    "recall": 0.866,
+    "f1": 0.926,
+    "false_merges": 3,
+    "missed": 136
+   },
+   "validation": {
+    "precision": 0.99,
+    "recall": 0.877,
+    "f1": 0.93,
+    "false_merges": 9,
+    "missed": 129
+   },
+   "test": {
+    "precision": 0.993,
+    "recall": 0.894,
+    "f1": 0.941,
+    "false_merges": 6,
+    "missed": 109
+   }
+  },
+  "with_10pct_poor_gps": {
+   "train": {
+    "precision": 0.995,
+    "recall": 0.75,
+    "f1": 0.855,
+    "false_merges": 4,
+    "missed": 277
+   },
+   "validation": {
+    "precision": 0.978,
+    "recall": 0.745,
+    "f1": 0.846,
+    "false_merges": 17,
+    "missed": 263
+   },
+   "test": {
+    "precision": 0.995,
+    "recall": 0.742,
+    "f1": 0.849,
+    "false_merges": 4,
+    "missed": 284
+   }
+  }
+ },
+ "hard_cases (validation seeds)": {
+  "same place, different incident, same time": {
+   "false_merges": 161,
+   "missed": 0,
+   "true_pairs": 0,
+   "suggested": 161
+  },
+  "same place, same category, 15 min-6 h later": {
+   "false_merges": 1,
+   "missed": 0,
+   "true_pairs": 0,
+   "suggested": 1
+  },
+  "neighbouring incidents, poor or no GPS": {
+   "false_merges": 0,
+   "missed": 0,
+   "true_pairs": 0,
+   "suggested": 0
+  },
+  "same incident, one poor GPS fix": {
+   "false_merges": 1,
+   "missed": 149,
+   "true_pairs": 200,
+   "suggested": 52
+  },
+  "same phone sends a report twice": {
+   "false_merges": 0,
+   "missed": 0,
+   "true_pairs": 200,
+   "suggested": 200
+  }
+ },
+ "calibration (validation seeds, 10% poor GPS)": {
+  "pairs": 805,
+  "bins": [
+   {
+    "score_band": "0.0-0.5",
+    "pairs": 9,
+    "mean_score": 0.414,
+    "share_true_duplicates": 0.444
+   },
+   {
+    "score_band": "0.5-0.6",
+    "pairs": 7,
+    "mean_score": 0.565,
+    "share_true_duplicates": 0.429
+   },
+   {
+    "score_band": "0.6-0.7",
+    "pairs": 20,
+    "mean_score": 0.649,
+    "share_true_duplicates": 0.65
+   },
+   {
+    "score_band": "0.7-0.8",
+    "pairs": 85,
+    "mean_score": 0.764,
+    "share_true_duplicates": 0.918
+   },
+   {
+    "score_band": "0.8-0.9",
+    "pairs": 246,
+    "mean_score": 0.857,
+    "share_true_duplicates": 0.988
+   },
+   {
+    "score_band": "0.9-1.0",
+    "pairs": 438,
+    "mean_score": 0.953,
+    "share_true_duplicates": 1.0
+   }
+  ],
+  "expected_calibration_error": 0.083,
+  "brier": 0.031
+ },
+ "text": {
+  "text_used_by_detector": false,
+  "score": 0.965,
+  "note": "Report has no text field: titles/descriptions (English, Tamil, mixed) never change a score."
+ }
+}

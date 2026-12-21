@@ -52,6 +52,12 @@ class VerificationConfig:
     tau_ms: int = 6 * 3_600_000        # freshness decay constant
     stale_after_ms: int = 2 * 3_600_000
     model_weight: float = 0.70         # detector score is not a probability of danger
+    # Location uncertainty may excuse at most this much distance. Without a cap, two phones
+    # with 1 km accuracy "overlap" anywhere in a neighbourhood and unrelated incidents merge.
+    max_uncertainty_credit_m: float | None = 200.0
+    # Scale spatial similarity down when combined accuracy exceeds 2*D: a vague location is
+    # weak evidence of being the same place, not strong evidence.
+    vague_location_penalty: bool = True
 
 
 def category_similarity(a: str, b: str) -> float:
@@ -79,6 +85,7 @@ class Report:
     stance: str = "supports"
     model_conf: float | None = None
     incident_id: str | None = None
+    authority: str = "valid"   # "uncertain": author's certificate expired without proof of timing
 
 
 def reports_from_state(state: dict) -> list[Report]:
@@ -87,7 +94,8 @@ def reports_from_state(state: dict) -> list[Report]:
         if i.get("tombstoned"):
             continue
         out.append(Report(i["id"], "incident", i["category"], i["location"]["lat"], i["location"]["lon"],
-                          i["location"]["accuracy_m"], i["observed_at"], i["created_by"], i.get("reporter_role")))
+                          i["location"]["accuracy_m"], i["observed_at"], i["created_by"], i.get("reporter_role"),
+                          authority=i.get("authority", "valid")))
     for o in state["observations"].values():
         if o.get("tombstoned"):
             continue
@@ -95,7 +103,7 @@ def reports_from_state(state: dict) -> list[Report]:
         out.append(Report(o["id"], "observation", o["category"], o["location"]["lat"], o["location"]["lon"],
                           o["location"]["accuracy_m"], o["observed_at"], o["origin"], o.get("reporter_role"),
                           o["source_type"], o["stance"], det["confidence_permille"] / 1000 if det else None,
-                          o.get("incident_id")))
+                          o.get("incident_id"), authority=o.get("authority", "valid")))
     return out
 
 
@@ -132,10 +140,14 @@ class VerificationEngine:
         if dt > c.window_ms:
             return None
         d = haversine_m(a.lat, a.lon, b.lat, b.lon)
-        d_eff = max(0.0, d - (a.accuracy_m + b.accuracy_m))
+        unc = a.accuracy_m + b.accuracy_m
+        credit = unc if c.max_uncertainty_credit_m is None else min(unc, c.max_uncertainty_credit_m)
+        d_eff = max(0.0, d - credit)
         if d_eff > c.distance_m:
             return None
         s_sp = math.exp(-((d_eff / c.distance_m) ** 2))
+        if c.vague_location_penalty and unc > 2 * c.distance_m:
+            s_sp *= 2 * c.distance_m / unc
         s_t = 1 - dt / c.window_ms
         score = 0.45 * s_sp + 0.35 * s_t + 0.20 * cat
         expl = [f"{d:.0f} m apart ({d_eff:.0f} m after location uncertainty)",
@@ -236,9 +248,13 @@ class VerificationEngine:
             sup: dict[str, tuple[float, str, int]] = {}
             con: dict[str, tuple[float, str, int]] = {}
             latest: int | None = None
+            held = 0
             for mid in ids | set(contra_extra.get(root, [])):
                 r = reports.get(mid)
                 if r is None:
+                    continue
+                if r.authority != "valid":
+                    held += 1     # kept for review, never counted as trusted evidence
                     continue
                 q, why = self.quality(r)
                 f = math.exp(-max(0, now - r.t) / self.cfg.tau_ms)
@@ -252,6 +268,10 @@ class VerificationEngine:
             contra = 1 - math.prod(1 - v[0] for v in con.values()) if con else 0.0
             conf = support * (1 - 0.8 * contra)
             n_sup = len(sup)
+            # A detector score is evidence to review, never verification: only devices with a
+            # human (or sensor) report count towards the corroboration labels.
+            n_reviewed = len({reports[m].origin for m in ids if m in reports and reports[m].source_type != "model"
+                              and reports[m].origin in sup and reports[m].stance != "contradicts"})
             age = None if latest is None else now - latest
             status = inc["status"]["value"]
             if status == "resolved":
@@ -260,15 +280,19 @@ class VerificationEngine:
                 label = "conflicting"
             elif age is not None and age > self.cfg.stale_after_ms:
                 label = "stale"
-            elif n_sup >= 3 and conf >= 0.8:
+            elif n_reviewed >= 3 and conf >= 0.8:
                 label = "multi_source_corroborated"
-            elif n_sup >= 2:
+            elif n_reviewed >= 2:
                 label = "partially_corroborated"
             else:
                 label = "unverified"
             factors = [f"{n_sup} independent supporting source(s)" + (f", {len(con)} contradicting" if con else "")]
             factors += [f"source {o[:8]}: {why} -> {q:.2f}" for o, (q, why, _) in sorted(sup.items())]
             factors += [f"CONTRA {o[:8]}: {why} -> {q:.2f}" for o, (q, why, _) in sorted(con.items())]
+            if held:
+                factors.append(f"{held} report(s) from devices with uncertain authority are not counted")
+            if n_sup > n_reviewed:
+                factors.append(f"{n_sup - n_reviewed} source(s) are AI detections only: they add confidence but do not verify")
             dupes_same_origin = sum(1 for mid in ids if reports.get(mid) and reports[mid].origin in sup) - n_sup
             if dupes_same_origin > 0:
                 factors.append(f"{dupes_same_origin} additional report(s) from already-counted devices ignored")
