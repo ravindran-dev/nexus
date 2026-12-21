@@ -19,6 +19,8 @@ from pathlib import Path
 from .identity import node_id_from_public_key
 from .roles import Role
 
+CLOCK_SKEW_MS = 300_000  # tolerated difference between device clocks
+
 
 @dataclass(frozen=True)
 class GroupConfig:
@@ -77,15 +79,24 @@ class Membership:
         c = self.certs.get(node_id)
         return c.role if c else None
 
-    def is_valid_author(self, node_id: str, seq: int, created_at: int | None = None) -> tuple[bool, str]:
+    def is_valid_author(self, node_id: str, seq: int, created_at: int) -> tuple[bool, str]:
+        """``created_at`` is the event's own signed timestamp, so the answer is the same on
+        every replica and on every replay. Only expiry is checked: a phone whose clock runs
+        behind must not lose its reports, so ``valid_from`` is not enforced. The timestamp
+        is claimed by the author, so expiry stops honest devices with lapsed certificates;
+        a compromised device is stopped by revocation."""
         c = self.certs.get(node_id)
         if c is None:
             return False, "unknown_author"
         if node_id in self.revoked and seq > self.revoked[node_id]:
             return False, "revoked_author"
-        if created_at is not None and not (c.valid_from - 300_000 <= created_at <= c.valid_until):
-            return False, "certificate_not_valid_at_time"
+        if created_at > c.valid_until + CLOCK_SKEW_MS:
+            return False, "certificate_expired"
         return True, "ok"
+
+    def expires_at(self, node_id: str) -> int | None:
+        c = self.certs.get(node_id)
+        return c.valid_until if c else None
 
     def apply_grant(self, event_id: str, origin: str, payload: dict) -> tuple[bool, str]:
         if origin != self.group.admin_node_id:
@@ -120,5 +131,6 @@ class Membership:
 
     def members(self) -> list[dict]:
         return [dict(node_id=c.node_id, role=c.role, display_name=c.display_name, public_key=c.public_key,
-                     revoked=c.node_id in self.revoked, max_valid_seq=self.revoked.get(c.node_id))
+                     revoked=c.node_id in self.revoked, max_valid_seq=self.revoked.get(c.node_id),
+                     valid_until=c.valid_until)
                 for c in sorted(self.certs.values(), key=lambda c: c.node_id)]
