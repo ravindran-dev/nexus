@@ -21,7 +21,9 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
       - name: Install
-        run: python -m pip install -e ".[all,dev]" ruff pip-audit
+        run: |
+          python -m pip install --upgrade pip "setuptools>=84.1"
+          python -m pip install -e ".[all,dev]" ruff pip-audit
       - name: Lint (syntax errors and undefined names)
         run: ruff check --select E9,F63,F7,F82 core tests benchmarks scripts
       - name: Formatting (report only until the code base is formatted once)
@@ -77,6 +79,8 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools   # the default also asks for the retired "tools" package, which fails
       - name: Build debug APK
         working-directory: apps/android
         run: ./gradlew --no-daemon :app:assembleDebug
