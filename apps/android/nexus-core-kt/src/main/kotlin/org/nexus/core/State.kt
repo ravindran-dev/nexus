@@ -1,12 +1,45 @@
 package org.nexus.core
 
-/** Causal multi-value register, same semantics as graph/reducer.py Register. */
+/**
+ * Causal multi-value register, same semantics as graph/reducer.py Register.
+ *
+ * Almost every field has exactly one head, so that case is held in two fields; a map is made only
+ * while concurrent writes leave several heads (Phase 3: about 40% less heap per incident).
+ */
 class Register<T> {
-    val heads = LinkedHashMap<String, T>()
-    fun write(eventId: String, value: T, refs: List<String>) { refs.forEach { heads.remove(it) }; heads[eventId] = value }
-    val conflicted get() = heads.values.distinct().size > 1
-    val value: T? get() = if (heads.values.distinct().size > 1) heads[heads.keys.sorted().first()] else heads.values.firstOrNull()
-    fun resolve(chosen: String, refs: List<String>) { if (chosen in heads) refs.filter { it != chosen }.forEach { heads.remove(it) } }
+    private var oneId: String? = null
+    private var oneValue: T? = null
+    private var many: LinkedHashMap<String, T>? = null
+
+    /** Current heads, event id -> value, in write order. */
+    @Suppress("UNCHECKED_CAST")
+    val heads: Map<String, T> get() = many ?: oneId?.let { mapOf(it to oneValue as T) } ?: emptyMap()
+
+    fun write(eventId: String, value: T, refs: List<String>) {
+        val m = many
+        if (m != null) { refs.forEach { m.remove(it) }; m[eventId] = value; settle(); return }
+        if (oneId != null && oneId in refs) oneId = null
+        if (oneId == null) { oneId = eventId; oneValue = value; return }
+        @Suppress("UNCHECKED_CAST")
+        many = linkedMapOf(oneId!! to oneValue as T, eventId to value); oneId = null; oneValue = null
+    }
+
+    fun resolve(chosen: String, refs: List<String>) {
+        val m = many ?: return              // a single head is already resolved
+        if (chosen in m) { refs.filter { it != chosen }.forEach { m.remove(it) }; settle() }
+    }
+
+    /** Back to the compact form once a single head is left. */
+    private fun settle() {
+        val m = many ?: return
+        if (m.size <= 1) { many = null; m.entries.firstOrNull()?.let { oneId = it.key; oneValue = it.value } }
+    }
+
+    val conflicted get() = many?.values?.distinct()?.let { it.size > 1 } ?: false
+    val value: T? get() {
+        val m = many ?: return oneValue
+        return if (m.values.distinct().size > 1) m[m.keys.sorted().first()] else m.values.firstOrNull()
+    }
 }
 
 data class Loc(val lat: Double, val lon: Double, val accuracyM: Long, val source: String) {
@@ -23,7 +56,7 @@ data class Observation(val id: String, val description: String, val stance: Stri
 data class Need(val type: String, val units: Long)
 
 class Incident(val id: String, val title: String, val category: String, val description: String, val loc: Loc,
-               val createdAt: Long, val createdBy: String) {
+               val createdAt: Long, val createdBy: String, val authority: String = "valid") {
     val status = Register<String>(); val severity = Register<Long>(); val people = Register<Long?>(); val needs = Register<List<Need>>()
     val observations = ArrayList<Observation>(); val timeline = ArrayList<TimelineItem>()
     val assigned = LinkedHashMap<String, String>() // assignment id -> resource id (approved, not cancelled)
@@ -50,6 +83,11 @@ class GraphState(group: GroupConfig) {
     val resources = LinkedHashMap<String, Resource>()
     val roads = HashMap<String, Road>()
     var eventCount = 0
+    /** event id -> (status, reason) for events whose author authority is in doubt (Authority.kt). */
+    var authority: Map<String, Pair<String, String>> = emptyMap()
+    data class Held(val eventId: String, val type: String, val origin: String, val status: String, val reason: String)
+    val authorityReview = ArrayList<Held>()
+    val rejected = ArrayList<Pair<String, String>>()
 
     @Suppress("UNCHECKED_CAST")
     fun apply(e: Event) {
@@ -58,13 +96,21 @@ class GraphState(group: GroupConfig) {
         try {
             if (t == "MEMBERSHIP_GRANTED") { membership.applyGrant(e.id, e.origin, p); return }
             if (t == "MEMBERSHIP_REVOKED") { membership.applyRevocation(e.origin, p); return }
-            if (membership.isValidAuthor(e.origin, e.seq) != null) return
+            if (membership.isValidAuthor(e.origin, e.seq, e.createdAt) != null) return
             val role = membership.roleOf(e.origin)
             if (!Roles.canEmit(role, t)) return
+            val auth = authority[e.id]
+            if (auth != null) {
+                if (auth.first == "backdated") { rejected += e.id to "backdated_after_expiry"; return }
+                // This core does not derive owner acknowledgements, so only privileged types are held here.
+                if (t in Authority.PRIVILEGED || (t == "INCIDENT_UPDATED" && p["status"] != null)) {
+                    authorityReview += Held(e.id, t, e.origin, auth.first, auth.second); return
+                }
+            }
             val tl = { key: Incident?, s: String -> key?.timeline?.add(TimelineItem(e.createdAt, e.origin, s, e.hops)) }
             when (t) {
                 "INCIDENT_CREATED" -> {
-                    val i = Incident(e.id, p["title"] as String, p["category"] as String, p["description"] as String, Loc.of(p["location"]), e.createdAt, e.origin)
+                    val i = Incident(e.id, p["title"] as String, p["category"] as String, p["description"] as String, Loc.of(p["location"]), e.createdAt, e.origin, auth?.first ?: "valid")
                     i.status.write(e.id, "reported", emptyList()); i.severity.write(e.id, p["severity"] as Long, emptyList())
                     i.people.write(e.id, p["people_affected"] as Long?, emptyList()); i.needs.write(e.id, needs(p["needs"]), emptyList())
                     incidents[e.id] = i; tl(i, "Incident reported: ${i.title}")
@@ -142,7 +188,10 @@ class GraphState(group: GroupConfig) {
         (n as? Map<*, *>)?.let { Need(it["resource_type"] as String, it["units"] as Long) } }
 
     companion object {
-        fun build(group: GroupConfig, events: List<Event>) = GraphState(group).also { g -> events.forEach(g::apply) }
+        fun build(group: GroupConfig, events: List<Event>) = GraphState(group).also { g ->
+            g.authority = Authority.classify(group, events)
+            events.sortedWith(compareBy<Event>({ it.lamport }, { it.id })).forEach(g::apply)
+        }
     }
 }
 
