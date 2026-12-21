@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="NEXUS">
+  <defs>
+    <linearGradient id="nx-t" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#11283C"/><stop offset="1" stop-color="#060E19"/></linearGradient>
+    <radialGradient id="nx-g" cx=".73" cy=".27" r=".8"><stop offset="0" stop-color="#2EE6C5" stop-opacity=".32"/><stop offset="1" stop-color="#2EE6C5" stop-opacity="0"/></radialGradient>
+    <linearGradient id="nx-s" x1="13" y1="35" x2="35" y2="13" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1AA8E6"/><stop offset="1" stop-color="#4FF5D2"/></linearGradient>
+  </defs>
+  <rect width="48" height="48" rx="13" fill="url(#nx-t)"/>
+  <rect width="48" height="48" rx="13" fill="url(#nx-g)"/>
+  <rect x=".75" y=".75" width="46.5" height="46.5" rx="12.25" fill="none" stroke="#4FF5D2" stroke-opacity=".2" stroke-width="1.5"/>
+  <path d="M36.00,5.87A7.20,7.20 0 0,1 42.13,12.00" fill="none" stroke="#4FF5D2" stroke-opacity=".8" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M36.52,2.21A10.90,10.90 0 0,1 45.79,11.48" fill="none" stroke="#4FF5D2" stroke-opacity=".38" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M13.00,35.00L13.00,13.00L35.00,35.00L35.00,13.00" fill="none" stroke="url(#nx-s)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#EAFFFA" stroke="#081321" stroke-width="1.8"><circle cx="13" cy="35" r="3.3"/><circle cx="13" cy="13" r="3.3"/><circle cx="35" cy="35" r="3.3"/></g>
+  <circle cx="35" cy="13" r="4" fill="#4FF5D2" stroke="#081321" stroke-width="1.8"/>
+</svg>
