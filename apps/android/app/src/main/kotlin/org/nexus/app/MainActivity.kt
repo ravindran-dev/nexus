@@ -525,9 +525,9 @@ fun IncidentDetail(s: UiState, i: Incident, flash: Flash, back: () -> Unit) {
             if (i.observations.isEmpty()) Muted("None yet.")
             Spacer(Modifier.height(8.dp)); Field(obs, "What do you see here?", { obs = it.take(500) }, lines = 2); ErrorText(err)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("supports" to "Add observation", "contradicts" to "Report contradiction").forEach { (st, l) ->
+                listOf("supports" to "Confirm", "contradicts" to "Contradict").forEach { (st, l) ->
                     OutlinedButton({ if (obs.isBlank()) err = "Write what you see first." else scope.launch {
-                        err = Engine.act { it.observe(i, obs.trim(), st) }; if (err == null) { obs = ""; flash.ok("Observation signed and shared") } } }, Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text(l, fontSize = 13.sp) } }
+                        err = Engine.act { it.observe(i, obs.trim(), st) }; if (err == null) { obs = ""; flash.ok("Observation signed and shared") } } }, Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text(l, fontSize = 14.sp, maxLines = 1) } }
             }
         }
         Card {
