@@ -34,11 +34,19 @@ class Membership(val group: GroupConfig) {
     fun roleOf(nodeId: String) = certs[nodeId]?.role
     fun nameOf(nodeId: String) = certs[nodeId]?.displayName
 
-    fun isValidAuthor(nodeId: String, seq: Long): String? {
-        if (nodeId !in certs) return "unknown_author"
+    /** Same rule as membership.py: [createdAt] is the event's signed timestamp, so every replica
+     *  agrees. Only expiry is checked; valid_from is not, so a phone whose clock runs behind
+     *  keeps its reports. */
+    fun isValidAuthor(nodeId: String, seq: Long, createdAt: Long): String? {
+        val c = certs[nodeId] ?: return "unknown_author"
         revoked[nodeId]?.let { if (seq > it) return "revoked_author" }
+        if (createdAt > c.validUntil + CLOCK_SKEW_MS) return "certificate_expired"
         return null
     }
+
+    fun expiresAt(nodeId: String) = certs[nodeId]?.validUntil
+
+    companion object { const val CLOCK_SKEW_MS = 300_000L }
 
     fun applyGrant(eventId: String, origin: String, p: Map<String, Any?>): String? {
         if (origin != group.adminNodeId) return "grant_not_from_admin"

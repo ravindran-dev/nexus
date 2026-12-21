@@ -42,9 +42,9 @@ object JoinCode {
             val raw = c.substring(PREFIX.length).replace("\\s".toRegex(), "")
             val m = Json.parse(String(Base64.getUrlDecoder().decode(raw.trimEnd('=')), Charsets.UTF_8)) as Map<*, *>
             val k = m["k"] as String
-            if (Crypto.hex(k).size != 32) throw JoinCodeException("bad admin key")
+            if (Crypto.hex(k).size != 32) throw JoinCodeException("This join code is damaged (the administrator key is incomplete). Scan it again or ask for a new one.")
             val addrs = (m["a"] as? List<*>).orEmpty().filterIsInstance<String>().filter { ':' in it }.take(8)
             return GroupConfig(m["g"] as String, (m["n"] as String).take(80), k, (m["an"] as? String)?.take(80) ?: "Group administrator") to addrs
-        } catch (e: JoinCodeException) { throw e } catch (e: Exception) { throw JoinCodeException("Invalid join code") }
+        } catch (e: JoinCodeException) { throw e } catch (e: Exception) { throw JoinCodeException("This join code could not be read. Scan it again, or copy the whole code including NEXUS1:") }
     }
 }
