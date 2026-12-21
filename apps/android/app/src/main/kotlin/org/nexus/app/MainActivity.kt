@@ -2,6 +2,8 @@
 
 package org.nexus.app
 
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -158,8 +160,14 @@ fun Onboarding() {
     val scan = rememberLauncherForActivityResult(ScanContract()) { r -> r.contents?.let { code = it; if (name.isNotBlank()) join(it) } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(20.dp))
-        Text("NEXUS", fontSize = 30.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = C.teal)
-        Text("Offline disaster coordination", fontSize = 17.sp, color = C.text2)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(52.dp))
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text("NEXUS", fontSize = 28.sp, fontWeight = FontWeight.Black, letterSpacing = 6.sp, color = C.text)
+                Text("Offline disaster coordination", fontSize = 15.sp, color = C.text2)
+            }
+        }
         Muted("Reports are signed on this phone and shared directly with nearby phones and laptops. No internet or server needed.", 14)
         Card {
             H("1 · Name this device")
