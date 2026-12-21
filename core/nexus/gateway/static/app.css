@@ -113,6 +113,8 @@ tr.click { cursor: pointer; } tr.click:hover td, tr.sel td { background: var(--s
 .timeline li::before { content: ""; position: absolute; left: -5px; top: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--teal); }
 .feed > div { display: flex; gap: 10px; align-items: baseline; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; } .feed > div:last-child { border-bottom: 0; }
 .feed .t { color: var(--muted); font: 11px var(--mono); flex: none; }
+.feed .detail { flex: 1; min-width: 0; overflow-wrap: anywhere; }   /* long audit details wrap instead of running off the card */
+.nowrap { white-space: nowrap; }
 pre { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 12px; overflow: auto; font: 11.5px/1.5 var(--mono); max-height: 300px; }
 .stat .v { font-size: 26px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1; } .stat .l { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .fp { font: 600 15px var(--mono); letter-spacing: .04em; color: var(--teal); }
@@ -230,7 +232,7 @@ kbd { font: 600 11px var(--mono); padding: 1px 5px; border-radius: 4px; border: 
 .keyhelp dl { display: grid; grid-template-columns: auto 1fr; gap: 7px 12px; margin: 0; font-size: 13px; } .keyhelp dd { margin: 0; color: var(--text2); }
 
 @media (max-width: 1300px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 800px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .layers { position: static; max-width: none; justify-content: flex-start; padding: 8px; }
+@media (max-width: 800px) { .kpis { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; } .kpis::-webkit-scrollbar { display: none; } .kpis .kpi { flex: 0 0 44%; scroll-snap-align: start; } .layers { position: static; max-width: none; justify-content: flex-start; padding: 8px; }
   .legend { display: none; } }
 @media (max-width: 800px) { .topbar { height: auto; min-height: 58px; flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
   .brand { min-width: 0; } .node-chip { flex-wrap: wrap; gap: 6px; } .node-chip .pill:last-child { display: none; }

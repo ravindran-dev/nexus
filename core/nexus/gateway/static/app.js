@@ -51,6 +51,7 @@ const who = (id) => id === S.status?.node_id ? "this device" : esc(S.names[id] |
 const pretty = (t) => String(t || "").replaceAll("_", " ");
 const sev = (n) => `<span class="sev sev${n}">${n} ${SEV[n] || ""}</span>`;
 const label = (l) => { const [t, c] = LABELS[l] || [l || "—", "b-muted"]; return `<span class="badge ${c}">${esc(t)}</span>`; };
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const EVTIP = "Evidence score: independent sources, freshness and location quality combined. A ranking aid, not a probability.";
 const confBar = (c) => { const p = Math.round((c || 0) * 100); return `<div class="ev" title="${EVTIP}"><div class="bar ${p >= 70 ? "" : p >= 40 ? "amber" : "red"}"><i style="width:${p}%"></i></div><span>${(c || 0).toFixed(2)}</span></div>`; };
 const clock = (ms) => ms ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
@@ -400,8 +401,8 @@ VIEWS.incidents = async (el) => {
   el.innerHTML = head("Incidents", "Corroborated is not proven.") + `
     <div class="split"><div class="card flush" style="overflow-x:auto"><table><thead><tr><th>Severity</th><th>Incident</th><th>Verification</th><th title="${EVTIP}">Evidence</th><th>Status</th></tr></thead><tbody>
       ${inc.map((i) => `<tr class="click ${S.detail === i.id ? "sel" : ""}" data-inc="${i.id}"><td>${sev(i.severity.value)}</td><td><b>${esc(i.title)}</b><div class="small muted">${esc(pretty(i.category))} · ${age(i.updated_at)} · ${who(i.created_by)}</div></td>
-        <td>${label(i.assessment?.label)}<div class="small muted">${i.assessment?.independent_sources ?? 0} independent source(s)</div></td><td>${confBar(i.assessment?.confidence)}</td>
-        <td>${esc(pretty(i.status.value))}<div class="small muted">${i.assignments.filter((a) => a.state === "approved").length} assigned</div></td></tr>`).join("") || '<tr><td colspan="5" class="empty">No incidents reported yet. Report one from the Map.</td></tr>'}</tbody></table></div>
+        <td>${label(i.assessment?.label)}<div class="small muted nowrap">${plural(i.assessment?.independent_sources ?? 0, "independent source")}</div></td><td>${confBar(i.assessment?.confidence)}</td>
+        <td class="nowrap">${esc(pretty(i.status.value))}<div class="small muted">${i.assignments.filter((a) => a.state === "approved").length} assigned</div></td></tr>`).join("") || '<tr><td colspan="5" class="empty">No incidents reported yet. Report one from the Map.</td></tr>'}</tbody></table></div>
       <div class="card" id="incDetail" style="position:sticky;top:80px">${S.detail ? "Loading…" : '<div class="empty">Select an incident to see its evidence and history.</div>'}</div></div>`;
   $$("[data-inc]", el).forEach((r) => r.addEventListener("click", () => { S.detail = r.dataset.inc; $$("tr.sel", el).forEach((x) => x.classList.remove("sel")); r.classList.add("sel"); renderIncidentDetail($("#incDetail"), S.detail); }));
   if (S.detail) renderIncidentDetail($("#incDetail"), S.detail);
@@ -501,7 +502,7 @@ VIEWS.security = async (el) => {
     <div class="grid g2"><div class="card"><h3>This device</h3><div class="fp">${esc(s.fingerprint)}</div><dl class="kv" style="margin-top:12px"><dt>Role</dt><dd>${esc(pretty(s.role))}</dd><dt>Group</dt><dd>${esc(s.group.name)}</dd><dt>Device id</dt><dd class="mono">${esc(s.node_id)}</dd></dl>
       <h3 style="margin-top:18px">Incoming events</h3><div class="chips"><span class="badge b-green">accepted ${s.ingest.new}</span><span class="badge b-muted">duplicate ${s.ingest.duplicate}</span><span class="badge b-amber">waiting for author ${s.ingest.pending}</span>${Object.entries(s.ingest.rejected).map(([k, v]) => `<span class="badge b-red">${esc(pretty(k))} ${v}</span>`).join("")}</div></div>
       <div class="card"><h3>Alerts</h3>${s.alerts.map((a) => `<div class="note err small"><b>${esc(pretty(a.kind))}</b> · ${esc(a.detail)} <span class="muted">${age(a.at)}</span></div>`).join("") || '<div class="note ok">No security alerts.</div>'}</div></div>
-    <div class="card" style="margin-top:16px"><h3>Audit log</h3><div class="feed" style="max-height:420px;overflow:auto">${s.audit.map((a) => `<div><span class="t">${new Date(a.ts).toLocaleTimeString()}</span><span class="badge ${a.severity === "critical" ? "b-red" : a.severity === "warning" ? "b-amber" : "b-muted"}">${esc(pretty(a.kind))}</span><span class="mono muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(JSON.stringify(a.detail).slice(0, 120))}</span></div>`).join("")}</div></div>`;
+    <div class="card" style="margin-top:16px"><h3>Audit log</h3><div class="feed" style="max-height:420px;overflow:auto">${s.audit.map((a) => `<div><span class="t">${new Date(a.ts).toLocaleTimeString()}</span><span class="badge ${a.severity === "critical" ? "b-red" : a.severity === "warning" ? "b-amber" : "b-muted"}">${esc(pretty(a.kind))}</span><span class="mono muted detail">${esc(JSON.stringify(a.detail).slice(0, 400))}</span></div>`).join("")}</div></div>`;
 };
 
 /* ================================================================== VISION */
