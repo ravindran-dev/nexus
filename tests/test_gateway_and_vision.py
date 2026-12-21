@@ -62,7 +62,7 @@ def client(nodes, detector):
     for m in nodes[1:]:
         for e in m.store.events():
             n.replica.ingest(e.to_dict())
-    return TestClient(create_app(n)), n
+    return TestClient(create_app(n), base_url="http://127.0.0.1:8080"), n
 
 
 def test_api_report_flow(client):
@@ -90,22 +90,22 @@ def test_api_validation_and_permissions(client, nodes):
     # a volunteer node's API cannot approve
     vol = nodes[1]
     attach(vol)
-    cv = TestClient(create_app(vol))
+    cv = TestClient(create_app(vol), base_url="http://127.0.0.1:8080")
     r = cv.post("/api/assignments/approve", json={"incident_id": "a" * 32, "resource_id": "boat-1"})
     assert r.status_code == 403
 
 
 def test_api_token(nodes):
     attach(nodes[0])
-    c = TestClient(create_app(nodes[0], token="s3cret"))
+    c = TestClient(create_app(nodes[0], token="s3cret-token-0123456789"), base_url="http://127.0.0.1:8080")
     assert c.get("/api/status").status_code == 401
-    assert c.get("/api/status", headers={"Authorization": "Bearer s3cret"}).status_code == 200
+    assert c.get("/api/status", headers={"Authorization": "Bearer s3cret-token-0123456789"}).status_code == 200
 
 
 def test_api_vision_publishes_observation(client):
     c, n = client
     r = c.post("/api/vision/detect", files={"file": ("x.png", png(250), "image/png")},
-               data={"lat": "12.98", "lon": "80.22", "publish": "true"})
+               data={"lat": "12.98", "lon": "80.22", "publish": "true"}, headers={"X-Nexus-Client": "test"})
     assert r.status_code == 200, r.text
     eid = r.json()["published_event_id"]
     assert eid and n.state()["observations"][eid]["source_type"] == "model"

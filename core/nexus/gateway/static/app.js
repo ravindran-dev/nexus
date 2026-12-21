@@ -5,19 +5,37 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const S = { view: "map", status: null, overview: null, names: {}, algo: "mincost", token: localStorage.getItem("nexus.token") || "",
-  graph: null, P: null, map: { tab: "list", sel: null, road: null, loc: null, vb: null }, detail: null };
-const LABELS = { unverified: ["Unverified", "b-amber"], partially_corroborated: ["Partly corroborated", "b-blue"],
-  multi_source_corroborated: ["Corroborated", "b-teal"], conflicting: ["Conflicting", "b-red"], resolved: ["Resolved", "b-muted"], stale: ["Stale", "b-amber"] };
+  graph: null, P: null, map: { tab: "list", sel: null, road: null, loc: null, vb: null }, detail: null,
+  layers: Object.assign({ roads: true, flood: true, routes: true, accuracy: true }, JSON.parse(localStorage.getItem("nexus.layers") || "{}")) };
+const LAYERS = [["roads", "Road reports"], ["flood", "Flood-prone"], ["routes", "Routes"], ["accuracy", "GPS accuracy"]];
+/* Verification: how well a report is supported. Never "true", never "received". */
+const LABELS = { unverified: ["Unverified", "b-amber"], partially_corroborated: ["Corroborated ·2", "b-blue"],
+  multi_source_corroborated: ["Corroborated ·3+", "b-teal"], conflicting: ["Contested", "b-red"], resolved: ["Resolved", "b-muted"], stale: ["Stale", "b-amber"] };
+/* Delivery: how far a report made on THIS device has travelled. Never implies it is verified. */
+const DLV = [["saved_here", "Saved here", "Only on this device. It sends when another device is in range."],
+  ["relayed", "Relayed", "Another device holds it. No responder device has it yet."],
+  ["received_by_responder", "Received by responder", "A responder or coordinator device holds it."],
+  ["acknowledged", "Acknowledged", "Another member has acted on it (update, observation or booking)."]];
+const dlv = (state, wide = false) => { const i = DLV.findIndex((d) => d[0] === state); if (i < 0) return "";
+  return `<span class="dlv s${i}" title="${esc(DLV[i][2])}"><span class="pips">${DLV.map((_, k) => `<i class="${k <= i ? "on" : ""}"></i>`).join("")}</span>${wide || i < 3 ? DLV[i][1] : "Acknowledged"}</span>`; };
 const SEV = { 5: "Critical", 4: "High", 3: "Moderate", 2: "Low", 1: "Minimal" };
-const SEVCOL = { 5: "#ff5a67", 4: "#ff8a4c", 3: "#ffb547", 2: "#8b97ad", 1: "#8b97ad" };
-const ROADST = { blocked: "#ff5a67", flooded: "#5aa9ff", passable: "#3ddc84" };
+/* Colours come from the CSS variables, so the map follows the active theme. */
+const cssv = (n) => getComputedStyle(document.documentElement).getPropertyValue("--" + n).trim();
+const SEVVAR = { 5: "red", 4: "orange", 3: "amber", 2: "muted", 1: "muted" };
+const SEVCOL = new Proxy({}, { get: (_, k) => cssv(SEVVAR[k] || "muted") });
+const ROADST = new Proxy({ blocked: "red", flooded: "blue", passable: "green" }, { get: (t, k) => t[k] && cssv(t[k]) });
+const CONF = { proposed: ["Proposed", "b-muted"], awaiting_owner: ["Awaiting owner", "b-amber"], contested: ["Contested", "b-red"],
+  confirmed: ["Confirmed", "b-green"], cancelled: ["Cancelled", "b-muted"] };
+const CONFTIP = { awaiting_owner: "Approved, but the device that controls this resource has not accepted it yet",
+  contested: "Part of an open conflict: a coordinator must resolve it", confirmed: "Approved and accepted by the resource owner" };
+const confBadge = (a) => { const [t, c] = CONF[a.confirmation] || [pretty(a.state), "b-muted"]; return `<span class="badge conf ${c}" title="${esc(CONFTIP[a.confirmation] || "")}">${t}</span>`; };
 const CATS = [["stranded_people", "Stranded people"], ["flooding", "Flooding"], ["medical", "Medical"], ["blocked_road", "Blocked road"], ["shelter_need", "Shelter need"],
   ["supply_need", "Supply need"], ["structural_damage", "Structural damage"], ["fire", "Fire"], ["power_outage", "Power outage"], ["other", "Other"]];
 const RTYPES = ["boat", "vehicle", "rescue_team", "medical_team", "first_aid_kit", "shelter", "food_water", "generator", "comm_equipment"];
 const ROLES = ["civilian_reporter", "rescue_volunteer", "authorized_responder", "incident_coordinator", "observer"];
 
 async function api(path, opts = {}) {
-  const headers = Object.assign({ "Content-Type": "application/json" }, S.token ? { Authorization: "Bearer " + S.token } : {}, opts.headers || {});
+  const headers = Object.assign({ "Content-Type": "application/json", "X-Nexus-Client": "dashboard" }, S.token ? { Authorization: "Bearer " + S.token } : {}, opts.headers || {});
   if (opts.body instanceof FormData) delete headers["Content-Type"];
   const r = await fetch(path, Object.assign({}, opts, { headers }));
   const txt = await r.text();
@@ -33,7 +51,9 @@ const who = (id) => id === S.status?.node_id ? "this device" : esc(S.names[id] |
 const pretty = (t) => String(t || "").replaceAll("_", " ");
 const sev = (n) => `<span class="sev sev${n}">${n} ${SEV[n] || ""}</span>`;
 const label = (l) => { const [t, c] = LABELS[l] || [l || "—", "b-muted"]; return `<span class="badge ${c}">${esc(t)}</span>`; };
-const confBar = (c) => { const p = Math.round((c || 0) * 100); return `<div style="min-width:110px"><div class="bar ${p >= 70 ? "" : p >= 40 ? "amber" : "red"}"><i style="width:${p}%"></i></div><span class="small muted">${p}% confidence</span></div>`; };
+const EVTIP = "Evidence score: independent sources, freshness and location quality combined. A ranking aid, not a probability.";
+const confBar = (c) => { const p = Math.round((c || 0) * 100); return `<div class="ev" title="${EVTIP}"><div class="bar ${p >= 70 ? "" : p >= 40 ? "amber" : "red"}"><i style="width:${p}%"></i></div><span>${(c || 0).toFixed(2)}</span></div>`; };
+const clock = (ms) => ms ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
 const role = () => S.status?.role;
 const isCoord = () => ["incident_coordinator", "administrator"].includes(role());
 const isResponder = () => ["authorized_responder", "incident_coordinator", "administrator"].includes(role());
@@ -64,10 +84,13 @@ async function refreshStatus() {
   try {
     const [s, o] = await Promise.all([api("/api/status"), api("/api/overview")]);
     S.status = s; S.overview = o;
-    const peers = s.connected_peers.length;
+    const peers = s.connected_peers.length, unsent = o.delivery?.local_only || 0;
     $("#groupName").textContent = s.group?.name || "offline coordination";
-    $("#nodeChip").innerHTML = `<span class="pill"><span class="dot ${peers ? "ok" : "warn"}"></span>${peers ? `${peers} device${peers > 1 ? "s" : ""} connected` : "No devices in range"}</span>
+    $("#nodeChip").innerHTML = `${o.conflicts ? `<button class="pill alert" data-goto="coordination" title="Open conflicts">${o.conflicts} need a decision</button>` : ""}
+      <span class="pill" title="${peers ? "Linked devices" : "Last contact " + age(o.last_contact_at)}"><span class="dot ${peers ? "ok" : "warn"}"></span>${peers ? `${peers} linked` : "Offline"}</span>
+      ${unsent ? `<span class="pill" title="Created here, no other device has them yet"><span class="dot warn"></span>${unsent} unsent</span>` : ""}
       <span class="pill"><b>${esc(s.display_name)}</b><span class="muted">${esc(pretty(s.role || "not enrolled"))}</span></span>`;
+    $("[data-goto]", $("#nodeChip"))?.addEventListener("click", () => go("coordination"));
     $("#cntInc").textContent = o.open_incidents || "";
     $("#cntConf").textContent = o.conflicts || "";
     $("#cntJoin").textContent = s.pending_joins || "";
@@ -83,7 +106,8 @@ function liveUpdate() { clearTimeout(pend); pend = setTimeout(async () => {
   if (!typing()) render();
 }, 300); }
 function connectWS() {
-  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws" + (S.token ? "?token=" + encodeURIComponent(S.token) : ""));
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => { if (S.token) ws.send(JSON.stringify({ t: "auth", token: S.token })); };
   ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.kind === "hello") return;
     if (d.kind === "join" || (d.type || "").startsWith("MEMBERSHIP")) refreshNames();
     liveUpdate(); };
@@ -127,10 +151,31 @@ function projector(nodes) {
 }
 const pathOf = (pts, P) => "M" + pts.map((p) => `${P.x(p[1]).toFixed(1)},${P.y(p[0]).toFixed(1)}`).join("L");
 
+/* Six widgets, most urgent first. Numbers carry the message; labels stay short. */
+function kpis(o, m) {
+  const tile = (cls, label, value, sub, view, title = "") => `<button class="kpi ${cls}" ${view ? `data-kgo="${view}"` : "disabled"} title="${esc(title)}">
+    <span class="k-l">${label}</span><span class="k-v">${value}</span><span class="k-s">${sub}</span></button>`;
+  const peers = o.connected_peers, decide = o.conflicts;
+  return [
+    tile(o.critical_open ? "crit" : "calm", "Critical", o.critical_open, o.critical_open ? "severity 5, open" : "none open", "incidents"),
+    tile(o.unassigned ? "warn" : "calm", "No resource", o.unassigned, `of ${o.open_incidents} open`, "coordination", "Open incidents with no approved booking"),
+    tile(decide ? "crit" : "calm", "Decide", decide, decide ? `${o.contested_bookings} contested` : "no conflicts", "coordination"),
+    tile(o.awaiting_owner ? "warn" : "calm", "Awaiting owner", o.awaiting_owner, "not accepted yet", "coordination"),
+    tile(o.stale_resources ? "warn" : "calm", "Resources free", `${o.resources_available}<small>/${o.resources_total}</small>`, o.stale_resources ? `${o.stale_resources} stale` : "all fresh", "resources"),
+    tile(peers ? "ok" : "warn", "Network", peers ? `${peers}<small> linked</small>` : "Offline", `data ${clock(m?.data_as_of || o.data_as_of)}`, "sync",
+      peers ? "" : "No device in range. Reports are saved here and sent on next contact."),
+  ].join("");
+}
+function applyLayers() {
+  const svg = $("#mapsvg"); if (!svg) return;
+  svg.classList.toggle("no-roads", !S.layers.roads); svg.classList.toggle("no-flood", !S.layers.flood);
+  svg.classList.toggle("no-routes", !S.layers.routes); svg.classList.toggle("no-acc", !S.layers.accuracy);
+}
+
 VIEWS.map = async (el) => {
   if (!S.graph) { const m = await api("/api/map"); S.graph = m.graph; if (S.graph) S.P = projector(S.graph.nodes); }
   const g = S.graph, P = S.P;
-  el.innerHTML = `<div class="workspace"><div class="mapcol"><div class="statstrip" id="strip"></div>
+  el.innerHTML = `<div class="workspace"><div class="mapcol"><div class="kpis" id="strip" aria-label="Situation summary"></div>
       <div class="mapwrap" id="mapwrap">${g ? `<svg id="mapsvg" role="img" aria-label="Offline map of ${esc(g.name)}">
         <g id="base">${(g.water || []).map((w) => { const closed = w.length > 3 && w[0][0] === w[w.length - 1][0] && w[0][1] === w[w.length - 1][1];
             return `<path class="${closed ? "water" : "wline"}" d="${pathOf(w, P)}${closed ? "Z" : ""}"/>`; }).join("")}
@@ -138,15 +183,18 @@ VIEWS.map = async (el) => {
             return `<path class="hit" data-seg="${s.id}" d="${d}"><title>${esc(s.name)}</title></path><path class="road${s.class === "arterial" ? " art" : ""}${s.flood_prone ? " fp" : ""}" id="r-${s.id}" d="${d}" stroke-width="${s.class === "arterial" ? 3.2 : 1.8}"/>`; }).join("")}</g>
         <g id="routes"></g><g id="marks"></g></svg>
         <div class="hint-top" id="hint"></div>
-        <div class="mapctl"><button id="zin" title="Zoom in">+</button><button id="zout" title="Zoom out">−</button><button id="zfit" title="Fit">⤢</button></div>
-        <div class="legend"><span><span class="dot" style="background:#ff5a67"></span>incident</span><span><span class="dot" style="background:#2ee6c5;border-radius:3px"></span>resource</span>
-          <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#ff5a67" stroke-width="4"/></svg>blocked</span><span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#5aa9ff" stroke-width="4"/></svg>flooded</span>
-          <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#3ddc84" stroke-width="4"/></svg>passable</span><span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#7d8ba3" stroke-width="2" stroke-dasharray="1 4"/></svg>flood-prone (near water)</span>
-          <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="#a78bfa" stroke-width="3" stroke-dasharray="2 5"/></svg>suggested route</span></div>
+        <div class="mapctl"><button id="zin" title="Zoom in (+)" aria-label="Zoom in">+</button><button id="zout" title="Zoom out (−)" aria-label="Zoom out">−</button><button id="zfit" title="Fit (0)" aria-label="Fit map">⤢</button></div>
+        <div class="layers" role="group" aria-label="Map layers">${LAYERS.map(([k, l]) => `<button type="button" aria-pressed="${S.layers[k]}" data-layer="${k}">${l}</button>`).join("")}</div>
+        <div class="legend"><span><span class="dot" style="background:var(--red)"></span>incident</span><span><span class="lg-crit"></span>critical</span><span><span class="lg-cont"></span>contested booking</span><span><span class="dot" style="background:var(--teal);border-radius:3px"></span>resource</span>
+          <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--red)" stroke-width="4"/></svg>blocked</span><span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--blue)" stroke-width="4"/></svg>flooded</span>
+          <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--green)" stroke-width="4"/></svg>passable</span><span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--muted)" stroke-width="2" stroke-dasharray="1 4"/></svg>flood-prone</span>
+          <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--teal)" stroke-width="3" stroke-dasharray="2 5"/></svg>route</span></div>
         <div class="attrib">${esc(g.name)} · ${esc(g.license)}</div>` : '<div class="empty">No offline map on this device. Reporting still works from the panel.</div>'}</div></div>
     <aside class="panel"><div class="tabs"><button data-tab="list">Incidents</button><button data-tab="report">Report</button><button data-tab="resource">Resource</button></div><div class="pbody" id="pbody"></div></aside></div>`;
   $$(".tabs button", el).forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
-  if (g) initMapInteraction();
+  $$("[data-layer]", el).forEach((b) => b.addEventListener("click", () => { S.layers[b.dataset.layer] = !S.layers[b.dataset.layer];
+    localStorage.setItem("nexus.layers", JSON.stringify(S.layers)); b.setAttribute("aria-pressed", S.layers[b.dataset.layer]); applyLayers(); drawMarks(); }));
+  if (g) { initMapInteraction(); applyLayers(); }
   setTab(S.map.tab, true);
   await refreshMap();
 };
@@ -155,7 +203,7 @@ function setTab(tab, keep = false) {
   $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === (["detail", "road"].includes(tab) ? "list" : tab)));
   const picking = ["report", "resource"].includes(tab), hint = $("#hint");
   $("#mapsvg")?.classList.toggle("picking", picking);
-  if (hint) hint.textContent = picking ? "Click the map to set the location · scroll to zoom, drag to pan" : "Click a road to set its status · open Report to place an incident · scroll to zoom, drag to pan";
+  if (hint) { hint.textContent = picking ? "Click the map to set the location" : ""; hint.hidden = !picking; }
   renderPanel(); drawMarks();
 }
 function setVB(vb) { S.map.vb = vb; const svg = $("#mapsvg"); if (svg) svg.setAttribute("viewBox", vb.join(" ")); drawMarks(); }
@@ -188,15 +236,14 @@ async function refreshMap() {
   const [m, rec] = await Promise.all([api("/api/map?graph=false"), isResponder() ? api("/api/recommendations?algorithm=mincost").catch(() => null) : null]);
   MAPDATA = m; RECS = rec;
   const o = S.overview, strip = $("#strip");
-  if (strip && o) strip.innerHTML = [[o.open_incidents, "open incidents", o.open_incidents ? "warn" : ""], [o.unassigned, "awaiting a resource", o.unassigned ? "bad" : "ok"],
-    [`${o.resources_available}/${o.resources_total}`, "resources available", ""], [o.conflicts, "conflicts", o.conflicts ? "bad" : "ok"],
-    [o.connected_peers, "devices connected", o.connected_peers ? "ok" : "warn"]].map(([v, l, c]) => `<div class="${c}"><b>${v}</b><span>${l}</span></div>`).join("");
+  if (strip && o) strip.innerHTML = kpis(o, m);
   $$("#base .road.st").forEach((r) => { r.classList.remove("st"); r.style.stroke = ""; r.style.strokeDasharray = ""; });
   Object.entries(m.roads || {}).forEach(([sid, st]) => { const r = document.getElementById("r-" + sid); if (r && ROADST[st]) { r.classList.add("st"); r.style.stroke = ROADST[st]; r.style.strokeDasharray = st === "flooded" ? "6 4" : "none"; } });
   const rt = $("#routes");
   if (rt && S.graph) { const segs = new Map(S.graph.segments.map((s) => [s.id, s]));
     rt.innerHTML = (rec?.recommendations || []).filter((r) => r.route?.found).flatMap((r) => r.route.segments.map((id) => segs.get(id)).filter(Boolean)
       .map((s) => `<path class="route" d="${pathOf(s.geom || [S.graph.nodes[s.a], S.graph.nodes[s.b]], S.P)}"/>`)).join(""); }
+  $$("[data-kgo]", strip || document).forEach((b) => b.addEventListener("click", () => go(b.dataset.kgo)));
   drawMarks();
   if (["list", "detail", "road"].includes(S.map.tab) && !($("#pbody")?.contains(document.activeElement) && typing())) renderPanel();
 }
@@ -205,15 +252,20 @@ function drawMarks() {
   const P = S.P, k = Math.max((S.map.vb ? S.map.vb[2] : W) / W, 0.12), r = 11 * k, sw = 2.5 * k;
   const ICON = { boat: "⛵", medical_team: "✚", first_aid_kit: "+", vehicle: "▣", shelter: "⌂", rescue_team: "R", food_water: "◍", generator: "⚡", comm_equipment: "◉" };
   const res = MAPDATA.resources.map((x) => { const cx = P.x(x.location.lon), cy = P.y(x.location.lat);
-    return `<g class="marker" data-res="${esc(x.id)}"><rect x="${cx - r}" y="${cy - r}" width="${2 * r}" height="${2 * r}" rx="${r * .55}" fill="${x.available ? "#2ee6c5" : "#5b6780"}" stroke="#0b1220" stroke-width="${sw}"/>
-      <text x="${cx}" y="${cy + r * .38}" text-anchor="middle" font-size="${r * 1.05}" font-weight="800" fill="#04201b">${ICON[x.type] || "•"}</text><title>${esc(x.name)} · ${esc(pretty(x.type))} · ${x.available ? "available" : "unavailable"}</title></g>`; }).join("");
+    return `<g class="marker${x.owner === S.status?.node_id ? " mine" : ""}" data-res="${esc(x.id)}" tabindex="0" role="button" aria-label="${esc(x.name)}, ${x.available ? "available" : "unavailable"}"><rect x="${cx - r}" y="${cy - r}" width="${2 * r}" height="${2 * r}" rx="${r * .55}" fill="${x.available ? cssv("teal") : cssv("muted")}" stroke="${cssv("marker-line")}" stroke-width="${sw}"${x.stale ? ` stroke-dasharray="${r * .4} ${r * .3}"` : ""}/>
+      <text x="${cx}" y="${cy + r * .38}" text-anchor="middle" font-size="${r * 1.05}" font-weight="800" fill="${cssv("on-accent")}">${ICON[x.type] || "•"}</text><title>${esc(x.name)} · ${esc(pretty(x.type))} · ${x.available ? "available" : "unavailable"}${x.stale ? " · stale" : ""}${x.owner === S.status?.node_id ? " · yours" : ""}</title></g>`; }).join("");
   const inc = MAPDATA.incidents.filter((i) => i.status !== "resolved").map((i) => { const cx = P.x(i.location.lon), cy = P.y(i.location.lat), c = SEVCOL[i.severity], sel = S.map.sel === i.id && S.map.tab === "detail";
-    const acc = Math.max(r, (i.location.accuracy_m || 0) / P.mpu);
-    return `<g class="marker" data-inc="${i.id}"><circle cx="${cx}" cy="${cy}" r="${acc}" fill="${c}" opacity=".13"/>${sel ? `<circle cx="${cx}" cy="${cy}" r="${r * 1.7}" fill="none" stroke="${c}" stroke-width="${sw}"/>` : ""}
-      <circle cx="${cx}" cy="${cy}" r="${r}" fill="${c}" stroke="#0b1220" stroke-width="${sw}"/><text x="${cx}" y="${cy + r * .4}" text-anchor="middle" font-size="${r * 1.1}" font-weight="800" fill="#0b1220">${i.severity}</text>
-      <title>${esc(i.title)} · ${esc(SEV[i.severity])} · ${esc(LABELS[i.label]?.[0] || "")}</title></g>`; }).join("");
+    const acc = Math.max(r, (i.location.accuracy_m || 0) / P.mpu), crit = i.severity >= 5, unsure = i.authority === "uncertain";
+    const d = r * .62, dx = cx + r * .95, dy = cy - r * .95;
+    return `<g class="marker${crit ? " crit" : ""}" data-inc="${i.id}" tabindex="0" role="button" aria-label="${esc(i.title)}, ${esc(SEV[i.severity])}${i.contested ? ", contested booking" : ""}">
+      <circle class="acc" cx="${cx}" cy="${cy}" r="${acc}" fill="${c}" opacity=".13"/>
+      ${crit ? `<circle cx="${cx}" cy="${cy}" r="${r * 1.55}" fill="none" stroke="${c}" stroke-width="${sw * .9}" opacity=".85"/>` : ""}
+      ${sel ? `<circle cx="${cx}" cy="${cy}" r="${r * 2.05}" fill="none" stroke="${cssv("text")}" stroke-width="${sw * .8}"/>` : ""}
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="${c}" stroke="${cssv("marker-line")}" stroke-width="${sw}"${unsure ? ` stroke-dasharray="${r * .35} ${r * .25}"` : ""}/><text x="${cx}" y="${cy + r * .4}" text-anchor="middle" font-size="${r * 1.1}" font-weight="800" fill="${cssv("marker-text")}">${i.severity}</text>
+      ${i.contested ? `<path d="M${dx} ${dy - d}L${dx + d} ${dy}L${dx} ${dy + d}L${dx - d} ${dy}Z" fill="${cssv("red")}" stroke="${cssv("marker-line")}" stroke-width="${sw * .6}"/><text x="${dx}" y="${dy + d * .45}" text-anchor="middle" font-size="${d * 1.25}" font-weight="900" fill="#fff">!</text>` : ""}
+      <title>${esc(i.title)} · ${esc(SEV[i.severity])} · ${esc(LABELS[i.label]?.[0] || "")}${i.contested ? " · contested booking" : ""}${unsure ? " · author authority uncertain" : ""}</title></g>`; }).join("");
   const l = S.map.loc && ["report", "resource"].includes(S.map.tab) ? (() => { const cx = P.x(S.map.loc.lon), cy = P.y(S.map.loc.lat);
-    return `<g style="pointer-events:none"><circle cx="${cx}" cy="${cy}" r="${r * 1.6}" fill="none" stroke="#2ee6c5" stroke-width="${sw}" stroke-dasharray="${r * .5} ${r * .35}"/><circle cx="${cx}" cy="${cy}" r="${r * .45}" fill="#2ee6c5"/></g>`; })() : "";
+    return `<g style="pointer-events:none"><circle cx="${cx}" cy="${cy}" r="${r * 1.6}" fill="none" stroke="${cssv("teal")}" stroke-width="${sw}" stroke-dasharray="${r * .5} ${r * .35}"/><circle cx="${cx}" cy="${cy}" r="${r * .45}" fill="${cssv("teal")}"/></g>`; })() : "";
   mk.innerHTML = res + inc + l;
   $$("#base .road.sel").forEach((x) => x.classList.remove("sel"));
   if (S.map.tab === "road" && S.map.road) document.getElementById("r-" + S.map.road)?.classList.add("sel");
@@ -229,11 +281,18 @@ function renderPanel() {
 }
 function panelList(pb) {
   if (!MAPDATA) { pb.innerHTML = '<div class="empty">Loading…</div>'; return; }
-  const list = [...MAPDATA.incidents].sort((a, b) => (a.status === "resolved") - (b.status === "resolved") || b.severity - a.severity);
-  pb.innerHTML = list.length ? list.map((i) => `<div class="irow" data-inc="${i.id}"><span class="dot" style="background:${i.status === "resolved" ? "#5b6780" : SEVCOL[i.severity]};margin-top:7px"></span>
-      <div style="min-width:0;flex:1"><div style="font-weight:600">${esc(i.title)}</div><div class="small muted">${esc(pretty(i.category))} · ${esc(SEV[i.severity])}${i.status === "resolved" ? " · resolved" : ""}</div><div style="margin-top:5px">${label(i.label)}</div></div></div>`).join("")
-    : `<div class="empty"><b style="color:var(--text)">No incidents reported yet</b><br><br>Click the map where something is happening, or open <b>Report</b>.<br>Reports from every connected device appear here live.</div>`;
-  $$("[data-inc]", pb).forEach((r) => r.addEventListener("click", () => { S.map.sel = r.dataset.inc; setTab("detail", true); }));
+  const list = [...MAPDATA.incidents].sort((a, b) => (a.status === "resolved") - (b.status === "resolved") || b.contested - a.contested || b.severity - a.severity || b.updated_at - a.updated_at);
+  const row = (i) => `<div class="irow${i.status === "resolved" ? " done" : ""}" data-inc="${i.id}" tabindex="0" role="button" style="--c:${i.status === "resolved" ? cssv("muted") : SEVCOL[i.severity]}">
+      <span class="sevnum">${i.severity}</span>
+      <div style="min-width:0;flex:1"><div class="ititle">${esc(i.title)}</div>
+        <div class="chips" style="margin-top:5px">${i.contested ? '<span class="badge b-red">Contested booking</span>' : ""}${label(i.label)}${i.authority === "uncertain" ? '<span class="badge b-amber" title="Author\'s certificate expired; timing unproven">Authority uncertain</span>' : ""}${i.delivery ? dlv(i.delivery) : ""}</div></div>
+      <span class="small muted" title="${esc(new Date(i.updated_at).toLocaleString())}">${age(i.updated_at)}</span></div>`;
+  const open = list.filter((i) => i.status !== "resolved"), crit = open.filter((i) => i.severity >= 5 || i.contested), rest = list.filter((i) => !crit.includes(i));
+  pb.innerHTML = list.length ? (crit.length ? `<div class="grouphd crit">Act now · ${crit.length}</div>${crit.map(row).join("")}` : "")
+      + (rest.length ? `<div class="grouphd">${crit.length ? "Other" : "Incidents"} · ${rest.length}</div>${rest.map(row).join("")}` : "")
+    : `<div class="empty"><b style="color:var(--text)">No incidents yet</b><br><br>Click the map or press <kbd>N</kbd> to report.</div>`;
+  $$("[data-inc]", pb).forEach((r) => { const open = () => { S.map.sel = r.dataset.inc; setTab("detail", true); };
+    r.addEventListener("click", open); r.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }); });
 }
 function locBox(loc) {
   return `<div class="locbox ${loc ? "set" : ""}">${loc ? `<span>📍</span><span style="flex:1">${fmtLoc(loc)} · ±${loc.acc} m · ${loc.src === "gps" ? "GPS" : "picked on map"}</span>` : '<span style="flex:1">Click the map to set the location</span>'}
@@ -305,24 +364,28 @@ async function renderIncidentDetail(box, id, inPanel = false) {
   const titleOf = (oid) => esc(MAPDATA?.incidents.find((q) => q.id === oid)?.title || "another report");
   const statuses = ["under_review", "corroborated", "disputed", "resolved", "reopened"].filter((s) => isResponder() || !["corroborated", "disputed", "resolved"].includes(s));
   box.innerHTML = `${inPanel ? '<button class="back">← Incidents</button>' : ""}<h2>${esc(i.title)}</h2>
-    <div class="chips">${sev(i.severity.value)} ${label(a.label)} <span class="badge b-muted">${esc(pretty(i.category))}</span> <span class="badge b-muted">${esc(pretty(i.status.value))}</span></div>
+    <div class="chips">${sev(i.severity.value)} ${label(a.label)} <span class="badge b-muted">${esc(pretty(i.category))}</span> <span class="badge b-muted">${esc(pretty(i.status.value))}</span>${i.authority === "uncertain" ? '<span class="badge b-amber" title="The author\'s certificate expired and nothing signed in time vouches for this report. Shown for review; not counted as evidence.">Authority uncertain</span>' : ""}</div>
+    ${d.delivery ? `<div class="dlvrow">${dlv(d.delivery.state, true)}<span class="small muted">${d.delivery.held_by.length ? `on ${d.delivery.held_by.length} device${d.delivery.held_by.length > 1 ? "s" : ""}` : "not sent yet"}</span></div>` : ""}
     ${i.status.conflicted || i.severity.conflicted ? '<div class="note err">Two devices changed this at the same time. Resolve it under Coordination before acting.</div>' : ""}
-    <div style="margin:14px 0">${confBar(a.confidence)}</div>
+    <div class="evrow"><span class="small muted">Evidence</span>${confBar(a.confidence)}<span class="small muted" title="When this device fetched this view">as of ${clock(d.data_as_of)}</span></div>
     <dl class="kv">${i.description ? `<dt>Details</dt><dd>${esc(i.description)}</dd>` : ""}
-      <dt>Reported</dt><dd>${age(i.created_at)} by <b>${who(i.created_by)}</b></dd>
+      <dt>Reported</dt><dd>${age(i.created_at)} by <b>${who(i.created_by)}</b></dd><dt>Last change</dt><dd>${age(i.updated_at)}</dd>
       <dt>Location</dt><dd>${fmtLoc(i.location)} · ±${i.location.accuracy_m} m · ${esc(i.location.source)}</dd>
       <dt>People</dt><dd>${esc(i.people_affected.value ?? "unknown")}</dd>
       <dt>Needs</dt><dd>${(i.needs.value || []).map((n) => `${n.units} × ${esc(pretty(n.resource_type))}`).join(", ") || "—"}</dd>
-      <dt>Assigned</dt><dd>${d.assignments.filter((x) => x.state === "approved").map((x) => esc(x.resource_id)).join(", ") || '<span class="muted">nothing yet</span>'}</dd></dl>
-    <h3 style="margin-top:18px">Why this confidence</h3><ul class="small" style="margin:0;padding-left:18px;color:var(--text2)">${a.factors.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
-    ${dups.length ? `<h3 style="margin-top:18px">Possible duplicates</h3>${dups.map((x) => { const other = x.a === id ? x.b : x.a; return `<div class="item small"><b>${titleOf(other)}</b> · ${Math.round(x.score * 100)}% match
+      <dt>Assigned</dt><dd>${d.assignments.filter((x) => x.state !== "cancelled").map((x) => `<div class="asg"><b>${esc(x.resource_id)}</b> ${confBadge(x)}${x.units > 1 ? ` <span class="small muted">${x.units} units</span>` : ""}
+        ${x.confirmation === "awaiting_owner" && x.resource_owner === S.status?.node_id ? `<button class="btn sm primary" data-ack="${esc(x.id)}">Accept for my team</button>` : ""}</div>`).join("") || '<span class="muted">nothing yet</span>'}</dd></dl>
+    <h3 style="margin-top:18px">Evidence</h3><ul class="small" style="margin:0;padding-left:18px;color:var(--text2)">${a.factors.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
+    ${dups.length ? `<h3 style="margin-top:18px">Possible duplicates</h3>${dups.map((x) => { const other = x.a === id ? x.b : x.a; return `<div class="item small"><b>${titleOf(other)}</b> · <span title="${EVTIP}">evidence ${x.score.toFixed(2)}</span>
       <div class="muted">${x.explanation.map(esc).join(" · ")}</div><div class="chips" style="margin-top:6px"><button class="btn sm" data-link="${other}|DUPLICATE_OF">Same incident</button><button class="btn sm ghost" data-link="${other}|CORROBORATES">Corroborates</button></div></div>`; }).join("")}` : ""}
-    <h3 style="margin-top:18px">Observations · ${d.observations.length}</h3>${d.observations.map((o) => `<div class="item small"><span class="badge ${o.stance === "contradicts" ? "b-red" : o.source_type === "model" ? "b-violet" : "b-muted"}">${o.stance === "contradicts" ? "contradicts" : o.source_type === "model" ? "camera" : "supports"}</span> ${esc(o.description)} <span class="muted">· ${who(o.origin)} · ${age(o.created_at)}</span></div>`).join("") || '<p class="small muted">None yet.</p>'}
+    <h3 style="margin-top:18px">Observations · ${d.observations.length}</h3>${d.observations.map((o) => `<div class="item small"><span class="badge ${o.stance === "contradicts" ? "b-red" : o.source_type === "model" ? "b-ai" : "b-muted"}">${o.stance === "contradicts" ? "contradicts" : o.source_type === "model" ? "camera detection" : "supports"}</span> ${esc(o.description)} <span class="muted">· ${who(o.origin)} · ${age(o.created_at)}</span></div>`).join("") || '<p class="small muted">None yet.</p>'}
     <form class="form" id="obsForm" style="margin-top:10px"><textarea name="text" rows="2" required maxlength="500" placeholder="Add what you see here…"></textarea>
       <div class="chips"><button class="btn sm" name="stance" value="supports">Add observation</button><button class="btn sm ghost" name="stance" value="contradicts">Report contradiction</button></div><div class="ferr"></div></form>
     <h3 style="margin-top:18px">Status</h3><div class="chips">${statuses.map((s) => `<button class="btn sm ${s === i.status.value ? "primary" : "ghost"}" data-status="${s}">${pretty(s)}</button>`).join("")}</div>
     <h3 style="margin-top:18px">History</h3><ul class="timeline">${d.timeline.map((t) => `<li><b>${esc(t.summary)}</b><div class="small muted">${age(t.at)} · ${who(t.by)}${t.hops ? ` · relayed ${t.hops} hop${t.hops > 1 ? "s" : ""}` : ""}</div></li>`).join("")}</ul>`;
   $(".back", box)?.addEventListener("click", () => setTab("list"));
+  $$("[data-ack]", box).forEach((b) => b.addEventListener("click", async () => { b.disabled = true;
+    try { await post(`/api/assignments/${encodeURIComponent(b.dataset.ack)}/acknowledge`, { available: false, note: "" }); flash("Assignment accepted · resource marked busy"); renderIncidentDetail(box, id, inPanel); } catch (x) { flash(x.message, true); b.disabled = false; } }));
   $$("[data-status]", box).forEach((b) => b.addEventListener("click", async () => { try { await post(`/api/incidents/${id}/update`, { status: b.dataset.status, note: "" }); flash(`Marked ${pretty(b.dataset.status)}`); renderIncidentDetail(box, id, inPanel); } catch (x) { flash(x.message, true); } }));
   $$("[data-link]", box).forEach((b) => b.addEventListener("click", async () => { const [other, rel] = b.dataset.link.split("|");
     try { await post("/api/links", { source_id: other, target_id: id, relation: rel, rationale: "confirmed by operator" }); flash("Reports linked · originals kept"); renderIncidentDetail(box, id, inPanel); } catch (x) { flash(x.message, true); } }));
@@ -334,9 +397,9 @@ async function renderIncidentDetail(box, id, inPanel = false) {
 /* ================================================================== INCIDENTS page */
 VIEWS.incidents = async (el) => {
   const inc = await api("/api/incidents");
-  el.innerHTML = head("Incidents", "Every report known to this device, with evidence and confidence. Corroborated is not proven.") + `
-    <div class="split"><div class="card flush" style="overflow-x:auto"><table><thead><tr><th>Severity</th><th>Incident</th><th>Verification</th><th>Confidence</th><th>Status</th></tr></thead><tbody>
-      ${inc.map((i) => `<tr class="click ${S.detail === i.id ? "sel" : ""}" data-inc="${i.id}"><td>${sev(i.severity.value)}</td><td><b>${esc(i.title)}</b><div class="small muted">${esc(pretty(i.category))} · ${age(i.created_at)} · ${who(i.created_by)}</div></td>
+  el.innerHTML = head("Incidents", "Corroborated is not proven.") + `
+    <div class="split"><div class="card flush" style="overflow-x:auto"><table><thead><tr><th>Severity</th><th>Incident</th><th>Verification</th><th title="${EVTIP}">Evidence</th><th>Status</th></tr></thead><tbody>
+      ${inc.map((i) => `<tr class="click ${S.detail === i.id ? "sel" : ""}" data-inc="${i.id}"><td>${sev(i.severity.value)}</td><td><b>${esc(i.title)}</b><div class="small muted">${esc(pretty(i.category))} · ${age(i.updated_at)} · ${who(i.created_by)}</div></td>
         <td>${label(i.assessment?.label)}<div class="small muted">${i.assessment?.independent_sources ?? 0} independent source(s)</div></td><td>${confBar(i.assessment?.confidence)}</td>
         <td>${esc(pretty(i.status.value))}<div class="small muted">${i.assignments.filter((a) => a.state === "approved").length} assigned</div></td></tr>`).join("") || '<tr><td colspan="5" class="empty">No incidents reported yet. Report one from the Map.</td></tr>'}</tbody></table></div>
       <div class="card" id="incDetail" style="position:sticky;top:80px">${S.detail ? "Loading…" : '<div class="empty">Select an incident to see its evidence and history.</div>'}</div></div>`;
@@ -349,13 +412,18 @@ VIEWS.coordination = async (el) => {
   const [rec, cmp, conf, inc] = await Promise.all([api("/api/recommendations?algorithm=" + S.algo), api("/api/allocation/compare"), api("/api/conflicts"), api("/api/incidents")]);
   const num = (v) => typeof v === "number" ? (+v.toFixed(2)).toString() : v;
   const titleOf = (id) => esc(inc.find((q) => q.id === id)?.title || "incident");
-  el.innerHTML = head("Coordination", "Recommendations computed on this device. Nothing is dispatched until a coordinator approves it.",
+  el.innerHTML = head("Coordination", "Computed on this device. Nothing moves until a coordinator approves.",
     `<select class="inp" id="algo" style="width:auto"><option value="mincost" ${S.algo === "mincost" ? "selected" : ""}>Optimised (min-cost flow)</option><option value="greedy" ${S.algo === "greedy" ? "selected" : ""}>Greedy baseline</option></select>`) + `
     ${!isCoord() ? `<div class="note warn">Your role (${esc(pretty(role()))}) can see recommendations; a coordinator approves them.</div>` : ""}
+    ${S.overview?.authority_review ? `<div class="note warn"><b>${S.overview.authority_review} action${S.overview.authority_review > 1 ? "s" : ""} held</b> · signed by devices whose certificate expired without proof of timing. Not applied; see Security.</div>` : ""}
     ${conf.length ? `<div class="card" style="margin-bottom:16px;border-color:color-mix(in srgb,var(--red) 40%,transparent)"><h3 style="color:var(--red)">Needs a decision · ${conf.length}</h3>${conf.map((c) => `<div class="item"><b>${esc(pretty(c.kind))}</b> · ${esc(c.title)} ${c.field ? `· ${esc(c.field)}` : ""} ${c.capacity != null ? `· capacity ${c.capacity}, booked ${c.approved_units}` : ""} ${c.concurrent ? '<span class="badge b-amber">made while devices were out of contact</span>' : ""}
       ${c.heads.map((h) => `<div style="display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap"><span class="small">${h.value !== undefined ? `value <b>${esc(JSON.stringify(h.value))}</b>` : ""} ${h.assignment_id ? `<b>${esc(h.resource_id || "")}</b> → ${titleOf(h.incident_id)}` : ""} <span class="muted">${h.by ? "by " + who(h.by) : ""}</span></span>
         ${isCoord() ? (h.assignment_id ? `<button class="btn sm danger" data-cancel="${esc(h.assignment_id)}">Cancel this booking</button>` : `<button class="btn sm" data-resolve="${esc(c.key)}" data-chosen="${h.event_id}">Keep this value</button>`) : ""}</div>`).join("")}</div>`).join("")}</div>` : ""}
-    <div class="card"><div class="chips" style="margin-bottom:6px"><h3 style="margin:0">Recommendations</h3><span class="badge b-violet">${esc(pretty(rec.solver))}</span><span class="badge b-muted">${rec.compute_ms.toFixed(1)} ms</span></div>
+    ${(() => { const bk = inc.flatMap((q) => (q.assignments || []).filter((a) => a.state !== "cancelled").map((a) => Object.assign({ title: q.title }, a)));
+      return bk.length ? `<div class="card flush" style="margin-bottom:16px"><h3>Bookings · ${bk.length}</h3><table><thead><tr><th>Resource</th><th>Incident</th><th>Status</th><th>Approved by</th></tr></thead><tbody>${bk.map((a) => `<tr>
+        <td><b>${esc(a.resource_id)}</b>${a.units > 1 ? ` <span class="small muted">× ${a.units}</span>` : ""}</td><td>${esc(a.title)}</td><td>${confBadge(a)}</td><td class="small">${a.approval ? who(a.approval.by) : '<span class="muted">not yet</span>'}</td></tr>`).join("")}</tbody></table>
+        <p class="small muted" style="padding:10px 20px 14px;margin:0">Only <b>Confirmed</b> means the team that controls the resource has accepted it. <b>Contested</b> bookings need a decision above.</p></div>` : ""; })()}
+    <div class="card"><div class="chips" style="margin-bottom:6px"><h3 style="margin:0">Recommendations</h3><span class="badge b-teal">${esc(pretty(rec.solver))}</span><span class="badge b-muted">${rec.compute_ms.toFixed(1)} ms</span></div>
       ${rec.recommendations.map((r) => `<div class="item"><div class="chips"><b>${esc(r.resource_name)}</b><span class="muted">→</span><b>${esc(r.incident_title)}</b> ${label(r.verification)} <span class="badge b-muted">ETA ~${r.eta_min} min · ${r.distance_km} km</span></div>
         <div class="small" style="margin:6px 0;color:var(--text2)">${esc(r.rationale)}</div>${r.warnings.map((w) => `<div class="small" style="color:var(--amber)">⚠ ${esc(w)}</div>`).join("")}
         <details class="small"><summary>Alternatives</summary><ul>${r.alternatives.map((a) => `<li>${esc(a.name)}: ${a.eta_min != null ? "ETA " + a.eta_min + " min · " : ""}${esc(a.why_not)}</li>`).join("") || "<li>No other compatible resource.</li>"}</ul></details>
@@ -372,7 +440,7 @@ VIEWS.coordination = async (el) => {
 /* ================================================================== RESOURCES */
 VIEWS.resources = async (el) => {
   const inv = await api("/api/resources"); const me = S.status.node_id;
-  el.innerHTML = head("Resources", "What each team can send, as last reported by its owner. Stale or disputed entries are not recommended.",
+  el.innerHTML = head("Resources", "As last reported by each owner.",
     `<button class="btn primary" id="addRes">Add on map</button>`) + `
     <div class="card flush"><table><thead><tr><th>Resource</th><th>Type</th><th>Capacity</th><th>Availability</th><th>Updated</th><th>Owner</th><th></th></tr></thead><tbody>
     ${inv.map((r) => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(pretty(r.type))}</td><td>${esc(r.capacity)}</td>
@@ -418,8 +486,8 @@ VIEWS.devices = async (el) => {
 VIEWS.sync = async (el) => {
   const [s, ev, del] = await Promise.all([api("/api/sync"), api("/api/events?limit=60"), api("/api/delivery")]);
   const ds = Object.values(del), cnt = (k) => ds.filter((d) => d.state === k).length;
-  el.innerHTML = head("Sync", "Store-and-forward state of this device. Equal state digests on two devices mean identical data.") + `
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${[["Waiting to send", cnt("local_only")], ["Acknowledged by a device", cnt("peer_acknowledged")], ["Relayed onward", cnt("relayed")], ["Events received", s.metrics.events_received || 0], ["Duplicates ignored", s.metrics.duplicates_suppressed || 0], ["Rejected", s.metrics.rejected || 0]]
+  el.innerHTML = head("Sync", "Equal digests on two devices mean identical data.") + `
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${[["Saved here only", cnt("local_only")], ["Received by a linked device", cnt("peer_acknowledged")], ["Held via relay", cnt("relayed")], ["Events received", s.metrics.events_received || 0], ["Duplicates ignored", s.metrics.duplicates_suppressed || 0], ["Rejected", s.metrics.rejected || 0]]
       .map(([l, v]) => `<div class="card stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("")}</div>
     <div class="grid g2" style="margin-top:16px"><div class="card"><h3>State digest</h3><div class="fp">${esc(s.digest)}</div>
       <h3 style="margin-top:18px">Per device</h3><table><thead><tr><th>Device</th><th>They lack</th><th>We lack</th><th>Last sync</th></tr></thead><tbody>${Object.entries(s.peers).map(([k, v]) => `<tr><td>${who(k)}</td><td>${v.they_lack}</td><td>${v.we_lack}</td><td>${age(v.last_sync)}</td></tr>`).join("") || '<tr><td colspan="4" class="empty">No device has synced yet.</td></tr>'}</tbody></table></div>
@@ -429,7 +497,7 @@ VIEWS.sync = async (el) => {
 /* ================================================================== SECURITY */
 VIEWS.security = async (el) => {
   const s = await api("/api/security");
-  el.innerHTML = head("Security", "Every event is signed by its device. Links are encrypted. Only approved devices can join.") + `
+  el.innerHTML = head("Security", "Signed events, encrypted links, approved devices only.") + `
     <div class="grid g2"><div class="card"><h3>This device</h3><div class="fp">${esc(s.fingerprint)}</div><dl class="kv" style="margin-top:12px"><dt>Role</dt><dd>${esc(pretty(s.role))}</dd><dt>Group</dt><dd>${esc(s.group.name)}</dd><dt>Device id</dt><dd class="mono">${esc(s.node_id)}</dd></dl>
       <h3 style="margin-top:18px">Incoming events</h3><div class="chips"><span class="badge b-green">accepted ${s.ingest.new}</span><span class="badge b-muted">duplicate ${s.ingest.duplicate}</span><span class="badge b-amber">waiting for author ${s.ingest.pending}</span>${Object.entries(s.ingest.rejected).map(([k, v]) => `<span class="badge b-red">${esc(pretty(k))} ${v}</span>`).join("")}</div></div>
       <div class="card"><h3>Alerts</h3>${s.alerts.map((a) => `<div class="note err small"><b>${esc(pretty(a.kind))}</b> · ${esc(a.detail)} <span class="muted">${age(a.at)}</span></div>`).join("") || '<div class="note ok">No security alerts.</div>'}</div></div>
@@ -439,7 +507,7 @@ VIEWS.security = async (el) => {
 /* ================================================================== VISION */
 VIEWS.vision = async (el) => {
   const v = await api("/api/vision");
-  el.innerHTML = head("Edge Vision", "Person detection runs on this device. Only counts and boxes are shared, never the photo.") + `
+  el.innerHTML = head("Edge Vision", "Runs on this device. Only counts and boxes are shared, never the photo.") + `
     <div class="grid g2"><div class="card"><h3>Model</h3>${v.available ? `<div class="note ok">${esc(v.model_id)} ${esc(v.model_version)} · ${esc(v.provider)}</div>` : `<div class="note warn">No detection model loaded on this device. Start with <span class="mono">NEXUS_MODEL=/path/model.onnx</span>. Reporting works without it.</div>`}
       <dl class="kv small" style="margin-top:12px"><dt>Classes</dt><dd>${esc((v.classes || []).join(", ") || "—")}</dd><dt>Runs</dt><dd>${esc(v.inferences ?? 0)}</dd><dt>Latency</dt><dd>${esc(v.p50_ms ?? "—")} ms median</dd></dl></div>
       <div class="card"><h3>Analyse a photo</h3><form id="visForm" class="form"><input type="file" name="file" accept="image/*" required ${v.available ? "" : "disabled"}>
@@ -450,7 +518,7 @@ VIEWS.vision = async (el) => {
     const c = S.map.loc || MAPDATA?.incidents[0]?.location; if (c) { fd.set("lat", c.lat); fd.set("lon", c.lon); }
     const r = await post("/api/vision/detect", fd), res = r.result, img = new Image();
     img.onload = () => { const cv = $("#visCanvas"); cv.width = img.width; cv.height = img.height; const g = cv.getContext("2d"); g.drawImage(img, 0, 0); g.lineWidth = Math.max(2, img.width / 300); g.font = `${Math.max(12, img.width / 50)}px sans-serif`;
-      res.detections.forEach((d) => { g.strokeStyle = g.fillStyle = "#2ee6c5"; g.strokeRect(d.box[0], d.box[1], d.box[2] - d.box[0], d.box[3] - d.box[1]); g.fillText(`${d.class} ${(d.confidence * 100).toFixed(0)}%`, d.box[0] + 3, d.box[1] + 16); }); };
+      res.detections.forEach((d) => { g.strokeStyle = g.fillStyle = cssv("teal"); g.strokeRect(d.box[0], d.box[1], d.box[2] - d.box[0], d.box[3] - d.box[1]); g.fillText(`${d.class} ${(d.confidence * 100).toFixed(0)}%`, d.box[0] + 3, d.box[1] + 16); }); };
     img.src = URL.createObjectURL(file);
     $("#visOut").textContent = `${res.detections.length} detection(s) in ${res.latency_ms} ms${r.published_event_id ? " · shared" : ""}`; });
 };
@@ -467,6 +535,31 @@ VIEWS.settings = async (el) => {
   $("#exp").addEventListener("click", async () => { const d = await api("/api/export"); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], { type: "application/json" })); a.download = "nexus-log-redacted.json"; a.click(); });
 };
 function setTheme(t) { localStorage.setItem("nexus.theme", t); document.documentElement.className = t === "light" ? "light" : ""; }
+
+/* ================================================================== keyboard */
+const KEYS = [["1–9", "Switch view"], ["N", "New report (map)"], ["R", "Add resource (map)"], ["Esc", "Back to list / close"], ["+ / − / 0", "Zoom in / out / fit"], ["?", "This help"]];
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "Escape") { if ($("#keyhelp")) return $("#keyhelp").remove(); if (S.view === "map" && S.map.tab !== "list") return setTab("list"); }
+  if (typing()) return;
+  const views = $$(".sidenav button").map((b) => b.dataset.view);
+  if (/^[1-9]$/.test(e.key) && views[+e.key - 1]) return go(views[+e.key - 1]);
+  if (S.view === "map") {
+    if (e.key === "n" || e.key === "N") { e.preventDefault(); return setTab("report"); }
+    if (e.key === "r" || e.key === "R") { e.preventDefault(); return setTab("resource"); }
+    if (e.key === "+" || e.key === "=") return $("#zin")?.click();
+    if (e.key === "-") return $("#zout")?.click();
+    if (e.key === "0") return $("#zfit")?.click();
+  }
+  if (e.key === "?") {
+    if ($("#keyhelp")) return $("#keyhelp").remove();
+    document.body.insertAdjacentHTML("beforeend", `<div id="keyhelp" class="keyhelp card" role="dialog" aria-label="Keyboard shortcuts"><h3>Keyboard</h3>
+      <dl>${KEYS.map(([k, l]) => `<dt><kbd>${k}</kbd></dt><dd>${l}</dd>`).join("")}</dl></div>`);
+  }
+});
+document.addEventListener("keydown", (e) => { const m = e.target.closest?.("#marks [data-inc],#marks [data-res]");
+  if (!m || (e.key !== "Enter" && e.key !== " ")) return; e.preventDefault();
+  if (m.dataset.inc) { S.map.sel = m.dataset.inc; setTab("detail", true); } });
 
 /* ================================================================== boot */
 setTheme(localStorage.getItem("nexus.theme") || "dark");
