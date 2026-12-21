@@ -156,6 +156,10 @@ class Envelope:
     def refs(self) -> list[str]:
         return self.body["refs"]
 
+    @property
+    def created_at(self) -> int:
+        return self.body["created_at"]
+
     def signed_bytes(self) -> bytes:
         return canonical_bytes(self.body)
 
