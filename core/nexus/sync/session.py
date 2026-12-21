@@ -80,7 +80,7 @@ class SyncSession:
                                     transport=self.transport, address=self.address,
                                     capabilities=self.link.peer.capabilities)
         self.node.store.audit("peer_connected", peer=self.peer_id, transport=self.transport, address=self.address)
-        self._tasks = [asyncio.create_task(self._guard(c)) for c in (self._reader(), self._pusher(), self._heartbeat())]
+        self._tasks = [asyncio.create_task(self._guard(f)) for f in (self._reader, self._pusher, self._heartbeat)]
         try:
             if self.node.replica.role is None:
                 # We are the unenrolled side: ask to join. The admin answers with JOIN_STATUS
@@ -97,11 +97,13 @@ class SyncSession:
         finally:
             await self.close(getattr(self, "close_reason", "ended"))
 
-    async def _guard(self, coro) -> None:
+    async def _guard(self, loop_fn) -> None:
         """Link errors (EOF, reset, failed decryption, malformed JSON) end the session;
-        the dial loop reconnects and the next inventory exchange repairs any loss."""
+        the dial loop reconnects and the next inventory exchange repairs any loss.
+        It takes the method, not a coroutine, so a task cancelled before it starts leaves no
+        never-awaited coroutine behind."""
         try:
-            await coro
+            await loop_fn()
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
