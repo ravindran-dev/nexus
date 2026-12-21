@@ -1,0 +1,5 @@
+{"kind": "measured-local-jvm", "jvm": "21.0.13.1", "max_heap_mb": 512,
+ "runs": [
+  {"events": 1000, "journal_bytes": 927462, "heap_log_mb": 0.4, "heap_log_bytes_per_event": 371, "heap_state_mb": 0.9, "replay_s": 0.089, "fold_s": 0.024, "missing_for_first_batch_s": 0.002, "first_batch": 200},
+  {"events": 10000, "journal_bytes": 9324466, "heap_log_mb": 3.5, "heap_log_bytes_per_event": 366, "heap_state_mb": 8.7, "replay_s": 0.474, "fold_s": 0.108, "missing_for_first_batch_s": 0.002, "first_batch": 200},
+  {"events": 100000, "journal_bytes": 93744470, "heap_log_mb": 36.5, "heap_log_bytes_per_event": 382, "heap_state_mb": 88.2, "replay_s": 3.513, "fold_s": 0.851, "missing_for_first_batch_s": 0.016, "first_batch": 200}]}
