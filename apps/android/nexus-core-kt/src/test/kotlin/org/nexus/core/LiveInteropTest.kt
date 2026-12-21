@@ -58,7 +58,8 @@ class LiveInteropTest {
             diag = { "A peers=${a.peers().map { it.peerId.take(8) + "@" + it.address }} role=${a.replica.role} err=${a.lastError} stats=${a.replica.stats} events=${a.log.count()} pending=${a.log.count("pending")}\n" +
                 "A summary=${a.log.summary()}\nlaptop sync=${runCatching { Json.canonical(get("$api/api/sync")) }.getOrElse { it.toString() }.take(1500)}\n" +
                 "laptop sessions=${runCatching { Json.canonical(get("$api/api/peers")) }.getOrElse { it.toString() }.take(800)}\nlaptop log:\n" + File(tmp, "laptop.log").readText().takeLast(2500) }
-            waitFor("join request on laptop") { ((get("$api/api/join") as Map<*, *>)["requests"] as List<*>).any { (it as Map<*, *>)["node_id"] == a.nodeId } }
+            // The request appears at the handshake; name and platform follow in the phone's JOIN_REQUEST message.
+            waitFor("join request on laptop") { ((get("$api/api/join") as Map<*, *>)["requests"] as List<*>).any { (it as Map<*, *>)["node_id"] == a.nodeId && it["platform"] == "android" } }
             val req = ((get("$api/api/join") as Map<*, *>)["requests"] as List<*>).map { it as Map<*, *> }.first { it["node_id"] == a.nodeId }
             assertEquals(a.identity.fingerprint, req["fingerprint"], "fingerprint shown to the admin must match the phone")
             assertEquals("android", req["platform"])

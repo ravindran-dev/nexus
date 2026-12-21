@@ -12,4 +12,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = "nexus-android"
 include(":nexus-core-kt")   // pure-Kotlin full node: protocol, crypto, sync, storage (JVM-testable)
-if (file("app").exists()) include(":app")   // Android app (Compose) hosting the node
+// Android app (Compose) hosting the node. -PcoreOnly skips it, so the JVM core can be built and
+// tested where the Android Gradle plugin (dl.google.com) is unavailable, e.g. in CI without an SDK.
+if (file("app").exists() && !providers.gradleProperty("coreOnly").isPresent) include(":app")
