@@ -54,3 +54,20 @@ def test_acknowledgements_for_a_peer_that_never_reads_stay_few():
         assert len(mine._acks) <= S.ACKS_MAX + 2 * S.BATCH_EVENTS
         await asyncio.gather(laptop.stop(), phone.stop())
     asyncio.run(run())
+
+
+def test_new_reports_go_most_urgent_first_and_oldest_first():
+    async def run():
+        laptop, phone, mine, _ = await linked_pair()
+        sent, real = [], mine._send_events
+
+        async def note(envs):
+            sent.extend(envs)
+            await real(envs)
+        mine._send_events = note
+        made = [laptop.create(E.INCIDENT_CREATED, incident_payload(laptop.road_graph, title=f"{k} (SYNTHETIC)"), priority=p)
+                for k, p in enumerate([1, 2, 1, 3, 2, 1, 3])]
+        await wait_until(lambda: len(phone.state()["incidents"]) == len(made))
+        assert [made.index(e) for e in sent if e in made] == [3, 6, 1, 4, 0, 2, 5]
+        await asyncio.gather(laptop.stop(), phone.stop())
+    asyncio.run(run())

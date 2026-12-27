@@ -74,7 +74,7 @@ class SyncSession:
         self._window = SendWindow()
         self._inflight = self._window.flights   # events on their way to the peer
         self._known: dict[str, None] = {}       # ids the peer acknowledged or sent us (insertion-ordered)
-        self._fresh: list[Envelope] = []        # new events, most urgent first
+        self._fresh: deque[Envelope] = deque()  # new events, most urgent first, then oldest first
         self._backlog: deque[Envelope] = deque()  # what the peer's summary lacks
         self._pushed: set[str] = set()          # ids of the message being sent that were new events
         self._acks: dict[str, None] = {}        # received and stored, not acknowledged yet
@@ -213,7 +213,7 @@ class SyncSession:
         if not self._push_q.empty() and len(self._fresh) < PUSH_MAX:
             while not self._push_q.empty() and len(self._fresh) < PUSH_MAX:
                 self._fresh.append(self._push_q.get_nowait())
-            self._fresh.sort(key=lambda e: e.priority)   # taken from the end
+            self._fresh = deque(sorted(self._fresh, key=lambda e: -e.priority))   # equal ones keep their order
         if not self._fresh and not self._backlog:
             self._find_missing()
         out: list[Envelope] = []
@@ -221,12 +221,13 @@ class SyncSession:
         size, most = 0, self._window.message_bytes
         while len(out) < room and (self._fresh or self._backlog):
             new = bool(self._fresh)
-            env = self._fresh[-1] if new else self._backlog[0]
+            waiting = self._fresh if new else self._backlog
+            env = waiting[0]
             wanted = self._wanted(env)
             n = len(json.dumps(env.to_dict(), separators=(",", ":"))) if wanted else 0
             if out and wanted and size + n > most:
                 break
-            self._fresh.pop() if new else self._backlog.popleft()
+            waiting.popleft()
             if wanted:
                 self._window.sending(env.event_id, n)
                 out.append(env)
