@@ -24,6 +24,7 @@ import asyncio
 import json
 import os
 import struct
+import time
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any, Awaitable, Callable
@@ -45,12 +46,16 @@ class HandshakeError(Exception):
     pass
 
 
-async def _read_frame(reader: asyncio.StreamReader) -> bytes:
+async def _frame_size(reader: asyncio.StreamReader) -> int:
     header = await reader.readexactly(4)
     (n,) = struct.unpack(">I", header)
     if n == 0 or n > MAX_FRAME:
         raise HandshakeError(f"frame size {n} out of range")
-    return await reader.readexactly(n)
+    return n
+
+
+async def _read_frame(reader: asyncio.StreamReader) -> bytes:
+    return await reader.readexactly(await _frame_size(reader))
 
 
 def _frame(data: bytes) -> bytes:
@@ -83,6 +88,12 @@ class SecureLink:
         self.bytes_sent = 0
         self.bytes_received = 0
         self.closed = False
+        self.last_heard = time.monotonic()     # when the last bytes arrived, also in the middle of a message
+        self._message_since: float | None = None
+
+    def message_age(self) -> float:
+        """Seconds the message that is arriving now has been under way; 0 between messages."""
+        return 0.0 if self._message_since is None else time.monotonic() - self._message_since
 
     @staticmethod
     def _nonce(ctr: int) -> bytes:
@@ -98,8 +109,23 @@ class SecureLink:
             await self._writer.drain()
             self.bytes_sent += len(frame)
 
+    async def _read_message(self) -> bytes:
+        n = await _frame_size(self._reader)
+        self._message_since = self.last_heard = time.monotonic()
+        try:
+            got = bytearray()
+            while len(got) < n:
+                part = await self._reader.read(n - len(got))
+                if not part:
+                    raise asyncio.IncompleteReadError(bytes(got), n)
+                self.last_heard = time.monotonic()
+                got += part
+            return bytes(got)
+        finally:
+            self._message_since = None
+
     async def recv(self) -> dict:
-        ct = await _read_frame(self._reader)
+        ct = await self._read_message()
         self.bytes_received += len(ct) + 4
         pt = self._recv.decrypt(self._nonce(self._recv_ctr), ct, None)  # raises InvalidTag
         self._recv_ctr += 1
