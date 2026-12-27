@@ -52,8 +52,9 @@ certified, and must not be relied on as the only means of emergency coordination
   acknowledgement came back, the report stays in that count until some other
   device acknowledges it too, which may never happen, although it was delivered.
 - **Leaving a group and joining it again can lose reports.** The phone keeps its device key but
-  deletes its entries, so it can give a new report a number it has used before. Devices that hold
-  the old report under that number refuse the new one, and the phone shows no error. Until this is
+  deletes its entries, so it can give a new report a number it has used before. The new
+  report is then not delivered to devices that hold the old report under that number, and the phone
+  shows no error. Until this is
   fixed, do not use *Leave group* to join the same group again on that phone. Join as a new device instead: uninstall
   NEXUS, install it again and let the administrator approve it. That makes a new key, whose reports are
   accepted (checked with the protocol core on the JVM, not on a phone). Reports that had not reached any other device are
