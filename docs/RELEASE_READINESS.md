@@ -30,9 +30,9 @@ been run.
 
 ## Ready (verified on this machine)
 
-- Python core: **195/195** tests pass (28 December 2026), including the Phase 3 multi-hop, memory-path, drill
+- Python core: **198/198** tests pass (28 December 2026), including the Phase 3 multi-hop, memory-path, drill
   and owner-authority tests.
-- Kotlin core: **44/44** JVM tests pass (28 December 2026), including live Python↔Kotlin interop, the
+- Kotlin core: **49/49** JVM tests pass (28 December 2026), including live Python↔Kotlin interop, the
   transport abstraction, Bluetooth over in-memory pipes (no radio), disk-backed log, torn-journal recovery and compact registers.
 - Android app: 5/5 workflow tests (Robolectric); lint 0 errors, 8 warnings (dependency
   versions and one documented orientation override); debug APK and test APK build. These are from

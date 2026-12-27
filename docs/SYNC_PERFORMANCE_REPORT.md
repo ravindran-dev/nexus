@@ -64,7 +64,7 @@ A second profile, run after the first fixes, found a fourth cost:
 
 Since 28 December 2026 the window also limits bytes and follows the speed of the link
 (PROTOCOL_SPECIFICATION.md, section 7). Waiting reports, before and after: on localhost at full
-speed, 8 000 crossed in 1.6 to 1.8 s and 1.4 to 1.6 s (Kotlin, three runs each) and 3 000 in
+speed, 8 000 crossed in 1.4 to 1.5 s and 1.4 to 1.6 s (Kotlin, four runs each) and 3 000 in
 12.1 s and 12.1 s (Python, held by its rate limit, one run each); over a simulated 2 MB/s line with
 20 ms delay each way, 3 000 crossed in 2.0 s and 1.9 s (Kotlin, one run each). Slow links:
 `tests/test_slow_link.py`. The figures in section 4 are from before this change.
