@@ -77,7 +77,8 @@ class SyncSession:
         self._pushed: set[str] = set()          # ids of the message being sent that were new events
         self._acks: deque[str] = deque()        # received and stored, not acknowledged yet
         self._lacks = False                     # the peer may lack more than it was sent
-        self._ask_again = False                 # a full batch came: ask for the next
+        self._ask = False                       # say what we have and ask for the rest: at first, and after a full batch
+        self._beat_due = False
         self._work = asyncio.Event()            # wakes the writer
         self.initial_sync_done = asyncio.Event()
         # Admin side: the peer is not enrolled yet. The session carries nothing but its
@@ -90,17 +91,11 @@ class SyncSession:
                                     transport=self.transport, address=self.address,
                                     capabilities=self.link.peer.capabilities)
         self.node.store.audit("peer_connected", peer=self.peer_id, transport=self.transport, address=self.address)
+        self._ask = not self.joining
         self._tasks = [asyncio.create_task(self._guard(f)) for f in (self._reader, self._writer, self._heartbeat)]
         try:
-            if self.node.replica.role is None:
-                # We are the unenrolled side: ask to join. The admin answers with JOIN_STATUS
-                # and, once approved, our membership certificate arrives through normal sync.
-                await self.link.send({"t": L.JOIN_REQUEST.value, "display_name": self.node.config.display_name[:80],
-                                      "platform": self.node.config.platform, "requested_role": self.node.config.requested_role})
             if self.joining:
                 self.node.register_join_request(self)
-            else:
-                await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
             await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
         except Exception as exc:  # noqa: BLE001
             self.close_reason = str(exc)[:120]
@@ -138,7 +133,7 @@ class SyncSession:
     async def upgrade(self) -> None:
         """Peer was just enrolled: become a normal sync session."""
         self.joining = False
-        await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
+        self._ask = True
         self._on_summary({"t": L.SYNC_REQUEST.value, "summary": self.peer_summary or {"vv": {}, "extras": {}}})
 
     # ------------------------------------------------------------------ outbound
@@ -165,8 +160,14 @@ class SyncSession:
                          and self.node.store.summary_covers(self.peer_summary, env.origin, env.seq)))
 
     async def _writer(self) -> None:
-        """Sends everything but heartbeats. The reader never writes: on a slow link writing
-        can take seconds, and two peers that write while neither reads would wait for each other."""
+        """The only one that sends. The reader and the heartbeat never do: writing can take
+        seconds on a slow link and for ever to a peer that is gone. Two peers that write while
+        neither reads would wait for each other."""
+        if self.node.replica.role is None:
+            # We are the unenrolled side: ask to join. The admin answers with JOIN_STATUS
+            # and, once approved, our membership certificate arrives through normal sync.
+            await self.link.send({"t": L.JOIN_REQUEST.value, "display_name": self.node.config.display_name[:80],
+                                  "platform": self.node.config.platform, "requested_role": self.node.config.requested_role})
         while True:
             self._work.clear()
             if not await self._send_next():
@@ -176,14 +177,22 @@ class SyncSession:
                     pass
 
     async def _send_next(self) -> bool:
-        """One message: acknowledgements first, so the peer can go on; then events.
-        False when there is nothing to send now."""
+        """One message: signs of life and acknowledgements first, so the peer can go on; then
+        events. False when there is nothing to send now."""
+        if self._beat_due:
+            self._beat_due = False
+            if self.joining:
+                await self.link.send({"t": L.HEARTBEAT.value})  # liveness only: nothing leaks before approval
+            else:
+                await self.link.send({"t": L.HEARTBEAT.value, "summary": self.node.store.summary(),
+                                      "status": self.node.peer_status()})
+            return True
         if self._acks:
             ids = [self._acks.popleft() for _ in range(min(BATCH_EVENTS, len(self._acks)))]
             await self.link.send({"t": L.ACK.value, "ids": ids})
             return True
-        if self._ask_again:
-            self._ask_again = False
+        if self._ask:
+            self._ask = False
             await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
             return True
         envs = self._next_events()
@@ -261,11 +270,8 @@ class SyncSession:
                     or self.link.message_age() > MESSAGE_MAX_S):
                 log.info("peer %s timed out", self.peer_id[:8])
                 return
-            if self.joining:
-                await self.link.send({"t": L.HEARTBEAT.value})  # liveness only: nothing leaks before approval
-            else:
-                await self.link.send({"t": L.HEARTBEAT.value, "summary": self.node.store.summary(),
-                                      "status": self.node.peer_status()})
+            self._beat_due = True
+            self._work.set()
 
     # ------------------------------------------------------------------ inbound
     async def _reader(self) -> None:
@@ -351,7 +357,7 @@ class SyncSession:
             return
         # pull again: there may be more than one batch outstanding
         if len(events) >= BATCH_EVENTS:
-            self._ask_again = True
+            self._ask = True
             self._work.set()
         self.initial_sync_done.set()
 
