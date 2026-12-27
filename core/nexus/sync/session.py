@@ -81,6 +81,7 @@ class SyncSession:
         self._lacks = False                     # the peer may lack more than it was sent
         self._ask = False                       # say what we have and ask for the rest: at first, and after a full batch
         self._beat_due = False
+        self._beat_sent = False                 # the last message was a heartbeat
         self._work = asyncio.Event()            # wakes the writer
         self.initial_sync_done = asyncio.Event()
         # Admin side: the peer is not enrolled yet. The session carries nothing but its
@@ -181,14 +182,16 @@ class SyncSession:
     async def _send_next(self) -> bool:
         """One message: signs of life and acknowledgements first, so the peer can go on; then
         events. False when there is nothing to send now."""
-        if self._beat_due:
-            self._beat_due = False
+        # Never two in a row while something else waits: on a slow link a long summary takes longer than the beat.
+        if self._beat_due and not self._beat_sent:
+            self._beat_due, self._beat_sent = False, True
             if self.joining:
                 await self.link.send({"t": L.HEARTBEAT.value})  # liveness only: nothing leaks before approval
             else:
                 await self.link.send({"t": L.HEARTBEAT.value, "summary": self.node.store.summary(),
                                       "status": self.node.peer_status()})
             return True
+        self._beat_sent = False
         if self._acks:
             ids = list(islice(self._acks, BATCH_EVENTS))
             for eid in ids:

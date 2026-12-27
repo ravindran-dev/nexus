@@ -129,7 +129,8 @@ Link messages: `HELLO`, `AUTH`, `PEER_STATUS`, `HEARTBEAT`, `SYNC_REQUEST`,
   overflows, events are dropped from the queue and anti-entropy recovers them.
 - `HEARTBEAT` every 3 s (±20% jitter) carries the summary, so any loss is repaired. A
   peer is dropped after 12 s of silence. Arriving bytes of an unfinished message are not
-  silence, for up to 120 s per message.
+  silence, for up to 120 s per message. On a slow link heartbeats come less often: a node does
+  not send two in a row while an acknowledgement or a report waits.
 - Inbound rate limit per peer: token bucket, 200 events/s, burst 600. A link is closed
   after 20 invalid events.
 
