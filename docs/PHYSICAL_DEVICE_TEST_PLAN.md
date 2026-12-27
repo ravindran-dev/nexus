@@ -17,7 +17,7 @@ Recording sheet: `docs/templates/physical_test_record.csv` (one row per case per
 | B | Android ↔ Android | 2 phones, no laptop, on one hotspot (one of the phones, or a router) | Yes | `snapshot` on both before and after each step; reports made in the app | NOT RUN |
 | C | 2 Android + 2 laptops | 4 devices on one Wi-Fi network, with internet | Yes | `deliver` from each laptop; `snapshot` | NOT RUN |
 | D | 4 devices, no internet | Same as C; the router or hotspot has no uplink (SIM data off, WAN unplugged) | Yes | As C. Confirm no internet first | NOT RUN |
-| E | Router-independent | Phones with no router or hotspot at all | **No.** Wi-Fi Direct, Bluetooth, Wi-Fi Aware and Nearby are not implemented (TRANSPORT_ARCHITECTURE.md). The nearest setup is a phone acting as the hotspot (that phone is the router) | — | NOT RUN (not applicable) |
+| E | Router-independent | Phones with no router or hotspot at all | Partly: Bluetooth between paired, already approved phones is built, not yet tested between real phones (TRANSPORT_ARCHITECTURE.md section 6). No Wi-Fi Direct, Wi-Fi Aware or Nearby | By hand: PHONE-TEST-30-MIN.md | NOT RUN |
 | F | Multi-hop | Two networks that cannot reach each other, joined only by a device that moves between them (data mule) or sits in both | Partly: store-and-forward relaying is implemented. There is no radio-level multi-hop | `snapshot` on each side; `scripts/chennai_drill.py --physical` | NOT RUN |
 
 The localhost demo (`python scripts/demo_scenario.py`) and the simulations are a baseline
@@ -93,7 +93,7 @@ In the case steps below, the letters A–D name **devices**, not configurations:
 | P13 | A, C | Range | Walk B away until the link drops | Record distance and RSSI at drop-out (no target set) | NOT RUN |
 | P14 | D | Battery and heat | 2 h in the mesh with the screen off, then 30 min of steady reporting | Record drain per hour and temperature (no target set) | NOT RUN |
 | P15 | A, C | Dashboard security | From another laptop on the network, open `http://A:8080` with and without the token | Without the token: 401 or 403; with it: works | NOT RUN |
-| P16 | E | Router-independent | Not implemented | Not applicable | NOT RUN |
+| P16 | E | Router-independent | PHONE-TEST-30-MIN.md, part 3 (Wi-Fi off, Bluetooth between paired phones) | Reports cross without Wi-Fi; links come back after a walk | NOT RUN |
 | P17 | C, D, F | Controlled Chennai drill | `python scripts/chennai_drill.py --physical` prints the 9 steps; follow them with 5 devices | Each report's state is shown honestly at each step (saved / acknowledged / relayed / delivered / unverified / confirmed); a booking is never shown confirmed before its crew accepts; all devices agree at the end | NOT RUN |
 | P18 | A | App launch checklist | ANDROID_DEVICE_TEST_GUIDE.md section 4, L1–L13 | All PASS | NOT RUN |
 | P19 | A, D | Memory at scale | `snapshot` after the phone holds 1k, 10k and 100k synthetic events (generate on the laptop with `deliver --count`) | Record PSS; no crash; app start time | NOT RUN |
@@ -106,5 +106,5 @@ device screen from every phone.
 
 ## Known gaps this plan does not cover
 
-No Wi-Fi Direct, Bluetooth or LoRa (not implemented). No testing in water or rain, with
+No Wi-Fi Direct or LoRa (not implemented). No testing in water or rain, with
 gloves, or at disaster-scale device counts.

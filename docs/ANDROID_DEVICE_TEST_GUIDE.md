@@ -5,6 +5,9 @@ passes its workflow tests under Robolectric (a simulated Android runtime on the 
 else is known about how it behaves on a device. Use this guide to find out, and record the
 results with `scripts/device_harness.py`.
 
+Short of time? PHONE-TEST-30-MIN.md is a one-page first test with three phones and a laptop, and
+the only one that covers Bluetooth.
+
 All data in a test must be synthetic. Use a throwaway group and never real people or locations.
 
 ## 1. The build to test
