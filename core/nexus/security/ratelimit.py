@@ -19,3 +19,9 @@ class TokenBucket:
             self.tokens -= cost
             return True
         return False
+
+    def wait_s(self, cost: float = 1.0) -> float:
+        """Seconds until ``cost`` tokens are available (0 if they are now)."""
+        now = self.clock()
+        tokens = min(self.burst, self.tokens + (now - self.last) * self.rate)
+        return 0.0 if tokens >= cost else (cost - tokens) / self.rate

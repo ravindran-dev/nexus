@@ -62,20 +62,43 @@ object Envelope {
     }
 }
 
-/** A stored/relayed event: signed body + per-hop relay metadata (never signed). */
-class Event(val body: Map<String, Any?>, val signature: String, var hops: Int = 0, var receivedFrom: String? = null,
+/** Where a stored event's signed body can be read back from (EventLog's journal). */
+fun interface BodySource { fun read(e: Event): Pair<Map<String, Any?>, String> }
+
+/**
+ * A stored/relayed event: signed body + per-hop relay metadata (never signed).
+ *
+ * The header fields below are copied out of the body once. A durable [EventLog] then drops the
+ * body and signature from memory ([spill]) and reads them back from its journal when something
+ * needs them (sending, folding state): about 200 bytes per event in memory instead of ~2 KB.
+ */
+class Event(body: Map<String, Any?>, signature: String, var hops: Int = 0, var receivedFrom: String? = null,
             var receivedAt: Long? = null, var status: String = "applied") {
-    val id get() = body["event_id"] as String
-    val origin get() = body["origin_node_id"] as String
-    val seq get() = body["author_seq"] as Long
-    val type get() = body["event_type"] as String
-    val lamport get() = body["logical_clock"] as Long
-    val priority get() = body["priority"] as Long
-    val hopLimit get() = body["hop_limit"] as Long
-    val createdAt get() = body["created_at"] as Long
-    val expiresAt get() = body["expires_at"] as Long?
+    val id: String = body["event_id"] as String
+    val origin: String = (body["origin_node_id"] as String).intern()
+    val seq: Long = body["author_seq"] as Long
+    val type: String = (body["event_type"] as String).intern()
+    val lamport: Long = body["logical_clock"] as Long
+    val priority: Long = body["priority"] as Long
+    val hopLimit: Long = body["hop_limit"] as Long
+    val createdAt: Long = body["created_at"] as Long
+    val expiresAt: Long? = body["expires_at"] as Long?
+    @Suppress("UNCHECKED_CAST")
+    val refs: List<String> = (body["refs"] as List<String>).let { if (it.isEmpty()) emptyList() else it }
+
+    private var heldBody: Map<String, Any?>? = body
+    private var heldSig: String? = signature
+    private var source: BodySource? = null
+    /** Journal position of this event's line, set by EventLog; -1 when not on disk. */
+    internal var diskOffset = -1L
+    internal var diskLength = 0
+
+    val body: Map<String, Any?> get() = heldBody ?: source!!.read(this).first
+    val signature: String get() = heldSig ?: source!!.read(this).second
     @Suppress("UNCHECKED_CAST") val payload get() = body["payload"] as Map<String, Any?>
-    @Suppress("UNCHECKED_CAST") val refs get() = body["refs"] as List<String>
+
+    /** Forget the body and signature; they are re-read from [src] on demand. */
+    internal fun spill(src: BodySource) { source = src; heldBody = null; heldSig = null }
 
     fun wire(): Map<String, Any?> = mapOf("body" to body, "signature" to signature,
         "relay" to mapOf("hops" to hops.toLong(), "received_from" to receivedFrom, "received_at" to receivedAt))

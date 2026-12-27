@@ -2,8 +2,10 @@
 
 Binds to 127.0.0.1 by default. Whoever can reach this API acts *as this device*
 (its key signs what the API creates), so a non-loopback bind requires
-NEXUS_API_TOKEN, sent as ``Authorization: Bearer <token>`` (or ``?token=`` for
-the WebSocket). The API is optional: peer coordination never depends on it.
+NEXUS_API_TOKEN, sent as ``Authorization: Bearer <token>`` (or, for
+the WebSocket, in its first message, ``{"t": "auth", "token": ...}``). ``RequestGuard``
+checks Host, Origin and the request type on every route; see its docstring. The
+API is optional: peer coordination never depends on it.
 """
 from __future__ import annotations
 
@@ -99,6 +101,7 @@ class ApproveIn(_M):
     units: int = 1
     assignment_id: Optional[str] = None
     note: str = ""
+    override: bool = False
 
 
 class CancelIn(_M):
@@ -142,10 +145,89 @@ def _loc(lat: float, lon: float, acc: int, source: str = "manual", label: str | 
             "label": label}
 
 
-def create_app(node, token: str | None = None) -> FastAPI:
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+CLIENT_HEADER = "x-nexus-client"   # custom header: a cross-site form or no-cors fetch cannot set it
+MIN_TOKEN_LEN = 16
+WS_AUTH_TIMEOUT_S = 5.0
+
+
+def _hostname(value: str) -> str:
+    """Host part of a Host header value ("127.0.0.1:8080", "[::1]:8080", "localhost")."""
+    value = value.strip().lower()
+    if value.startswith("["):
+        return value[1:value.find("]")] if "]" in value else value
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+def default_allowed_hosts(token: str | None) -> set[str]:
+    """Loopback always. With a token (API opened to the LAN) also this machine's IPv4
+    addresses, plus names listed in NEXUS_API_ALLOWED_HOSTS (comma separated)."""
+    hosts = set(LOOPBACK_HOSTS)
+    if token:
+        from ..networking.transports import local_ipv4s
+        hosts |= set(local_ipv4s())
+    hosts |= {h.strip().lower() for h in os.environ.get("NEXUS_API_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    return hosts
+
+
+class RequestGuard:
+    """Browser-facing protections in front of every route, REST and WebSocket alike.
+
+    Whoever drives this API acts as this device, and a web page the operator has open is
+    a client too. CORS is not relied on: it only limits what a page can *read*.
+
+    * Host must be an allowed name. DNS rebinding makes the browser send the attacker's
+      host name, so this refuses it.
+    * A WebSocket or a state-changing request that carries Origin must be same-origin.
+    * A state-changing request must be ``application/json`` or carry ``X-Nexus-Client``.
+      Both force a CORS preflight, which this API never approves, so a cross-site HTML
+      form (including multipart uploads) cannot trigger a signed event even in a browser
+      that omits Origin. curl and scripts send JSON and keep working.
+    """
+
+    def __init__(self, app, allowed_hosts: set[str]):
+        self.app = app
+        self.allowed_hosts = allowed_hosts
+
+    def _refusal(self, scope, headers: dict[str, str]) -> str | None:
+        host = headers.get("host", "")
+        if _hostname(host) not in self.allowed_hosts:
+            return "host not allowed"
+        unsafe = scope["type"] == "websocket" or scope.get("method", "GET") not in SAFE_METHODS
+        if not unsafe:
+            return None
+        origin = headers.get("origin")
+        if origin is not None and origin.strip().lower() not in {f"http://{host.lower()}", f"https://{host.lower()}"}:
+            return "cross-origin request refused"
+        if scope["type"] == "http":
+            ctype = headers.get("content-type", "").split(";")[0].strip().lower()
+            if ctype != "application/json" and CLIENT_HEADER not in headers:
+                return f"state-changing requests must be JSON or send the {CLIENT_HEADER} header"
+        return None
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        reason = self._refusal(scope, headers)
+        if reason is None:
+            return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 4403})
+        body = json.dumps({"detail": reason}).encode()
+        await send({"type": "http.response.start", "status": 403,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
+def create_app(node, token: str | None = None, allowed_hosts: set[str] | None = None) -> FastAPI:
     app = FastAPI(title="NEXUS local gateway", version=__version__,
                   description="Local, offline API of one NEXUS node. Not a cloud service.")
-    token = token or os.environ.get("NEXUS_API_TOKEN")
+    token = token or os.environ.get("NEXUS_API_TOKEN") or None
+    if token is not None and len(token) < MIN_TOKEN_LEN:
+        raise ValueError(f"NEXUS_API_TOKEN must be at least {MIN_TOKEN_LEN} characters (try: python -c "
+                         "'import secrets; print(secrets.token_urlsafe(24))')")
     clients: set[WebSocket] = set()
 
     def auth(request: Request):
@@ -211,8 +293,42 @@ def create_app(node, token: str | None = None) -> FastAPI:
             "connected_peers": len(node.sessions), "known_peers": len(node.store.peers()), "delivery": dstates,
             "unassigned": sum(1 for i in open_inc if not any(a["state"] == "approved" and a["incident_id"] == i["id"] for a in st["assignments"].values())),
             "stale_resources": sum(1 for r in st["resources"].values() if now - r["updated_at"] > node.allocator.stale_after_ms),
+            "critical_open": sev["5"],
+            "contested_bookings": sum(1 for a in st["assignments"].values() if a["confirmation"] == "contested"),
+            "awaiting_owner": sum(1 for a in st["assignments"].values() if a["confirmation"] == "awaiting_owner"),
+            "authority_review": len(st.get("authority_review", [])),
+            "last_contact_at": max((p.get("last_seen") or 0 for p in node.store.peers()), default=0) or None,
+            "data_as_of": now,
             "events": node.store.counts(),
         }
+
+    RESPONDER_ROLES = {"authorized_responder", "incident_coordinator", "administrator"}
+
+    def delivery_view(g, st: dict) -> dict[str, dict]:
+        """Delivery of reports created on THIS device, kept apart from verification labels:
+        saved_here (no other device has it) -> relayed (another device holds it) ->
+        received_by_responder (a responder or coordinator device holds it) -> acknowledged
+        (another member has signed an update, observation or booking about it). Nothing
+        here says the report is true, only how far it has travelled."""
+        deliv = node.store.delivery_states(node.node_id)
+        roles = {m["node_id"]: m["role"] for m in st["members"]}
+        out = {}
+        for iid, inc in st["incidents"].items():
+            if inc["created_by"] != node.node_id:
+                continue
+            d = deliv.get(iid, {})
+            held = d.get("known_held_by", [])
+            acked = sorted({t["by"] for t in g.timeline.get(iid, []) if t["by"] != node.node_id})
+            if acked:
+                state = "acknowledged"
+            elif any(roles.get(h) in RESPONDER_ROLES for h in held):
+                state = "received_by_responder"
+            elif held:
+                state = "relayed"
+            else:
+                state = "saved_here"
+            out[iid] = {"state": state, "held_by": held, "acknowledged_by": acked}
+        return out
 
     @app.get("/api/incidents", dependencies=D)
     async def incidents():
@@ -242,6 +358,7 @@ def create_app(node, token: str | None = None) -> FastAPI:
             env = node.store.get_event(e["event_id"])
             events.append(dict(e, hops=env.relay.hops if env else None, received_from=env.relay.received_from if env else None))
         return {"incident": st["incidents"][iid], "assessment": ass[iid], "cluster": cluster, "observations": obs,
+                "delivery": delivery_view(g, st).get(iid), "data_as_of": int(time.time() * 1000),
                 "links": links, "timeline": events,
                 "assignments": [a for a in st["assignments"].values() if a.get("incident_id") == iid],
                 "conflicts": [c for c in st["conflicts"] if c["subject"] == iid]}
@@ -257,9 +374,13 @@ def create_app(node, token: str | None = None) -> FastAPI:
     @app.get("/api/map", dependencies=D)
     async def map_data(graph: bool = True):
         g = node.road_graph if graph else None
-        st = node.state()
-        roads = node.graph().road_status_map()
-        out = {"graph": None, "incidents": [], "resources": [], "observations": [], "roads": roads}
+        gs = node.graph()
+        st = gs.to_dict()
+        roads = gs.road_status_map()
+        deliv = delivery_view(gs, st)
+        contested = {a["incident_id"] for a in st["assignments"].values() if a["confirmation"] == "contested"}
+        now = int(time.time() * 1000)
+        out = {"graph": None, "incidents": [], "resources": [], "observations": [], "roads": roads, "data_as_of": now}
         if g:
             out["graph"] = {"name": g.name, "license": g.license, "synthetic": g.synthetic, "water": g.water,
                             "nodes": {k: list(v) for k, v in g.nodes.items()},
@@ -270,10 +391,13 @@ def create_app(node, token: str | None = None) -> FastAPI:
         for i in st["incidents"].values():
             out["incidents"].append({"id": i["id"], "title": i["title"], "category": i["category"], "location": i["location"],
                                      "severity": i["severity"]["value"], "status": i["status"]["value"],
-                                     "label": ass.get(i["id"], {}).get("label"), "confidence": ass.get(i["id"], {}).get("confidence")})
+                                     "label": ass.get(i["id"], {}).get("label"), "confidence": ass.get(i["id"], {}).get("confidence"),
+                                     "updated_at": i["updated_at"], "created_by": i["created_by"], "authority": i.get("authority", "valid"),
+                                     "contested": i["id"] in contested, "delivery": deliv.get(i["id"], {}).get("state")})
         for r in st["resources"].values():
             out["resources"].append({"id": r["id"], "name": r["name"], "type": r["type"], "location": r["location"]["value"],
-                                     "available": r["available"]["value"]})
+                                     "available": r["available"]["value"], "owner": r["owner"], "updated_at": r["updated_at"],
+                                     "stale": now - r["updated_at"] > node.allocator.stale_after_ms})
         for o in st["observations"].values():
             out["observations"].append({"id": o["id"], "location": o["location"], "source_type": o["source_type"],
                                         "stance": o["stance"], "incident_id": o.get("incident_id")})
@@ -389,14 +513,25 @@ def create_app(node, token: str | None = None) -> FastAPI:
         return node.detector.info() if node.detector else {"available": False, "reason": "no detector"}
 
     @app.post("/api/vision/detect", dependencies=D)
-    async def vision_detect(file: UploadFile = File(...), lat: float = Form(0.0), lon: float = Form(0.0),
+    async def vision_detect(file: UploadFile = File(...), lat: Optional[float] = Form(None), lon: Optional[float] = Form(None),
                             incident_id: Optional[str] = Form(None), publish: bool = Form(False)):
-        data = await file.read()
+        if publish and (lat is None or lon is None):
+            # A signed observation is permanent and replicated: never publish one at a made-up position.
+            raise HTTPException(422, "lat and lon are required to publish a detection")
+        if publish:
+            _loc(lat, lon, 50, "gps", None)  # range check
+            from ..security.roles import can_emit
+            if not can_emit(node.replica.role, E.INCIDENT_OBSERVATION.value):
+                raise HTTPException(403, f"role {node.replica.role} may not publish observations")
+        data = await file.read(8_000_001)
         if len(data) > 8_000_000:
             raise HTTPException(413, "image too large")
+        lat, lon = lat or 0.0, lon or 0.0
         try:
             return node.agents.call("perception", "detect", {"image_b64": base64.b64encode(data).decode(), "lat": lat,
                                                               "lon": lon, "incident_id": incident_id or None, "publish": publish}, "api")
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
         except RuntimeError as exc:
             raise HTTPException(503, str(exc))
 
@@ -455,11 +590,21 @@ def create_app(node, token: str | None = None) -> FastAPI:
 
     @app.post("/api/assignments/approve", dependencies=D)
     async def approve(a: ApproveIn):
-        return act(node.approve, a.incident_id, a.resource_id, a.units, a.assignment_id, a.note)
+        try:
+            return act(node.approve, a.incident_id, a.resource_id, a.units, a.assignment_id, a.note, a.override)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post("/api/assignments/{aid}/acknowledge", dependencies=D)
+    async def acknowledge(aid: str):
+        try:
+            return act(node.acknowledge_assignment, aid, False)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
 
     @app.post("/api/assignments/{aid}/cancel", dependencies=D)
     async def cancel(aid: str, c: CancelIn):
-        return act(node.create, E.ASSIGNMENT_CANCELLED, {"assignment_id": aid, "reason": c.reason}, priority=Priority.CRITICAL)
+        return act(node.cancel_assignment, aid, c.reason)
 
     @app.post("/api/links", dependencies=D)
     async def link(l: LinkIn):
@@ -535,6 +680,13 @@ def create_app(node, token: str | None = None) -> FastAPI:
             raise HTTPException(403, "only the group administrator can revoke devices")
         return act(node.replica.revoke_membership, nid, r.reason)
 
+    @app.post("/api/members/{nid}/renew", dependencies=D)
+    async def renew(nid: str):
+        try:
+            return act(node.renew_membership, nid)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc))
+
     @app.post("/api/demo/partition", dependencies=D)
     async def partition(p: PartitionIn):
         """DEMO fault injection: this node treats the listed peers as out of radio range."""
@@ -548,10 +700,18 @@ def create_app(node, token: str | None = None) -> FastAPI:
     # ------------------------------------------------------------------ live
     @app.websocket("/ws")
     async def ws(websocket: WebSocket):
-        if token and not hmac.compare_digest(websocket.query_params.get("token", ""), token):
-            await websocket.close(code=4401)
-            return
+        # The token arrives in the first message, never in the URL, so it cannot end up in
+        # access logs, browser history or a proxy's request line.
         await websocket.accept()
+        if token:
+            try:
+                first = await asyncio.wait_for(websocket.receive_json(), WS_AUTH_TIMEOUT_S)
+            except Exception:
+                first = None
+            supplied = first.get("token") if isinstance(first, dict) and first.get("t") == "auth" else None
+            if not isinstance(supplied, str) or not hmac.compare_digest(supplied, token):
+                await websocket.close(code=4401)
+                return
         clients.add(websocket)
         try:
             await websocket.send_json({"kind": "hello", "node_id": node.node_id})
@@ -568,6 +728,8 @@ def create_app(node, token: str | None = None) -> FastAPI:
         @app.get("/")
         def index():
             return FileResponse(STATIC / "index.html")
+
+    app.add_middleware(RequestGuard, allowed_hosts=allowed_hosts or default_allowed_hosts(token))
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):

@@ -6,5 +6,4 @@
         <item name="android:navigationBarColor">@color/bg</item>
     </style>
     <color name="bg">#070B14</color>
-    <color name="teal">#2EE6C5</color>
 </resources>

@@ -102,8 +102,8 @@ class Allocator:
         approved_units_by_res: dict[str, int] = {}
         covered: dict[tuple[str, str], int] = {}
         for a in state["assignments"].values():
-            if a["state"] != "approved":
-                continue
+            if a["state"] != "approved" or a.get("confirmation") == "completed":
+                continue                       # cancelled or finished bookings hold no capacity
             approved_units_by_res[a["resource_id"]] = approved_units_by_res.get(a["resource_id"], 0) + a["units"]
             res = state["resources"].get(a["resource_id"])
             if res:
@@ -157,7 +157,8 @@ class Allocator:
         if not r.found:
             return Candidate(False, math.inf, straight, f"no {mode} route avoiding known blocked/flooded roads", r.to_dict())
         snap = (da + db) / SPEEDS["walk"]
-        return Candidate(True, r.travel_s + snap, r.distance_m + da + db, f"{mode} route {r.distance_m / 1000:.2f} km", r.to_dict())
+        # One distance everywhere: road route plus the walk to and from the nearest road.
+        return Candidate(True, r.travel_s + snap, r.distance_m + da + db, f"{mode} route", r.to_dict())
 
     # ----------------------------------------------------------------- solve
     def recommend(self, state: dict, assessment: dict, road_status: dict[str, str], algorithm: str = "mincost",
@@ -291,14 +292,16 @@ class Allocator:
                 warnings.insert(0, f"incident is {d.label} - verify before committing resources")
             if self.graph is None:
                 warnings.append("no local road map loaded - travel time is a straight-line estimate")
+            # Badge and rationale must quote the same numbers: compute and round once.
+            eta_min, dist_km = round(c.travel_s / 60, 1), round(c.distance_m / 1000, 2)
             res.recommendations.append({
                 "incident_id": d.incident_id, "incident_title": d.title, "resource_id": s.resource_id,
                 "resource_name": s.name, "resource_type": s.resource_type, "units": units,
-                "eta_min": round(c.travel_s / 60, 1), "distance_km": round(c.distance_m / 1000, 2),
+                "eta_min": eta_min, "distance_km": dist_km,
                 "urgency": round(d.urgency, 3), "confidence": round(d.confidence, 3), "verification": d.label,
                 "score": round(max(0.0, 1 - (c.travel_s / 60) / UNMET_PENALTY_MIN), 3),
-                "rationale": (f"{s.name} is a compatible {s.resource_type} with {s.units} unit(s) free; {c.reason}; "
-                              f"ETA ~{c.travel_s / 60:.0f} min. Chosen by {solver} minimising urgency-weighted travel "
+                "rationale": (f"{s.name} is a compatible {s.resource_type} with {s.units} unit(s) free; {c.reason} "
+                              f"{dist_km:.2f} km, ETA ~{eta_min:g} min. Chosen by {solver} minimising urgency-weighted travel "
                               f"time across all open needs (urgency {d.urgency:.2f})."),
                 "assumptions": [f"speeds: {SPEEDS}", "resource location and availability as last reported",
                                 "roads without reports are assumed passable (with flood-prone penalty)"],

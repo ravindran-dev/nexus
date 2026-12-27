@@ -17,7 +17,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from ..protocol.envelope import Envelope, RelayMeta, EventType
 
@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS ix_events_origin ON events(origin, seq);
 CREATE INDEX IF NOT EXISTS ix_events_status ON events(status);
+CREATE INDEX IF NOT EXISTS ix_events_lamport ON events(lamport);  -- MAX(lamport) on every local write
 CREATE TABLE IF NOT EXISTS counters (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS peers (
   node_id TEXT PRIMARY KEY, public_key TEXT, display_name TEXT, role TEXT,
@@ -65,6 +66,20 @@ CREATE TABLE IF NOT EXISTS quarantine (
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
+_NO_REFS: list[str] = []
+
+
+class EventMeta:
+    """The fields of one stored event that whole-set checks read (``security.authority.
+    classify``, ``graph.reducer.timestamp_anomalies``). Duck-types the matching Envelope
+    properties. ``payload`` is set for membership events only."""
+    __slots__ = ("event_id", "origin", "seq", "lamport", "event_type", "created_at", "refs", "payload")
+
+    def __init__(self, event_id, origin, seq, lamport, event_type, created_at, refs, payload):
+        self.event_id, self.origin, self.seq, self.lamport = event_id, origin, seq, lamport
+        self.event_type, self.created_at, self.refs, self.payload = event_type, created_at, refs, payload
+
+
 QUARANTINE_MAX_ROWS = 5000
 QUARANTINE_MAX_RAW = 4096
 
@@ -73,20 +88,139 @@ def _ms() -> int:
     return int(time.time() * 1000)
 
 
+MAX_EXTRAS = 256
+MAX_RANGES = 512
+
+
+def _to_ranges(seqs: list[int]) -> list[list[int]]:
+    out: list[list[int]] = []
+    for s in seqs:
+        if out and s == out[-1][1] + 1:
+            out[-1][1] = s
+        else:
+            out.append([s, s])
+    return out
+
+
+def _ranges_of(summary: Any, origin: str) -> list | None:
+    r = summary.get("ranges") if isinstance(summary, dict) else None
+    if not isinstance(r, dict):
+        return None                      # an older peer: no ranges at all
+    return r.get(origin, [])
+
+
+def summary_holds(summary: Any, origin: str, seq: int) -> bool:
+    """Does a peer's summary say it holds (origin, seq)?"""
+    if not isinstance(summary, dict):
+        return False
+    vv = summary.get("vv")
+    if isinstance(vv, dict) and isinstance(vv.get(origin), int) and vv[origin] >= seq:
+        return True
+    rs = _ranges_of(summary, origin)
+    if rs is not None and (rs or origin not in (summary.get("extras") or {})):
+        return any(isinstance(r, list) and len(r) == 2 and r[0] <= seq <= r[1] for r in rs)
+    xs = (summary.get("extras") or {}).get(origin) if isinstance(summary.get("extras"), dict) else None
+    return isinstance(xs, list) and seq in xs
+
+
+def described_horizon(summary: Any) -> dict[str, int]:
+    """Per origin, the highest seq a cut-off summary describes completely; seqs above it are
+    unknown to the sender, not missing. With ranges this only applies when the run list was
+    cut. Peers that predate ranges are recognised by a full or flagged extras list."""
+    if not isinstance(summary, dict) or not isinstance(summary.get("extras"), dict):
+        return {}
+    out = {}
+    if isinstance(summary.get("ranges"), dict):
+        for origin in summary.get("ranges_truncated") or []:
+            rs = summary["ranges"].get(origin) or []
+            ends = [r[1] for r in rs if isinstance(r, list) and len(r) == 2 and isinstance(r[1], int)]
+            if ends:
+                out[origin] = max(ends)
+        return out
+    flagged = set(summary.get("truncated") or [])
+    for origin, xs in summary["extras"].items():
+        if isinstance(xs, list) and xs and (origin in flagged or len(xs) >= MAX_EXTRAS):
+            out[origin] = max(x for x in xs if isinstance(x, int))
+    return out
+
+
+class StoreCorruptedError(RuntimeError):
+    """The database failed SQLite's integrity check or is not a database. Restore a backup
+    (``nexus backup``) or let peers re-sync into a fresh data directory; never write to it."""
+
+
 class EventStore:
-    def __init__(self, path: str | Path = ":memory:"):
+    def __init__(self, path: str | Path = ":memory:", check: bool = True):
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.RLock()
-        with self._lock:
-            if self.path != ":memory:":
-                self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute("PRAGMA synchronous=FULL")
-            self._db.executescript(SCHEMA)
+        try:
+            with self._lock:
+                if self.path != ":memory:":
+                    if check:
+                        bad = self._quick_check()
+                        if bad:
+                            raise StoreCorruptedError(f"{self.path}: {'; '.join(bad[:3])}")
+                    self._db.execute("PRAGMA journal_mode=WAL")
+                self._db.execute("PRAGMA synchronous=FULL")
+                self._db.executescript(SCHEMA)  # CREATE IF NOT EXISTS: one transaction-safe step per table
+        except sqlite3.DatabaseError as exc:
+            self._db.close()
+            raise StoreCorruptedError(f"{self.path}: {exc}") from exc
+        except StoreCorruptedError:
+            self._db.close()
+            raise
         self.version = 0  # bumped on every applied change (cheap cache invalidation)
+
+    # ---- integrity, transactions, backup --------------------------------------
+    def _quick_check(self) -> list[str]:
+        rows = [r[0] for r in self._db.execute("PRAGMA quick_check").fetchall()]
+        return [] if rows == ["ok"] else rows
+
+    def integrity_problems(self) -> list[str]:
+        """SQLite structure check, then every stored event's content hash. Signatures are
+        not re-verified here; the hash shows the signed body is unchanged since ingest."""
+        from ..protocol.envelope import compute_event_id
+        with self._lock:
+            out = self._quick_check()
+            for r in self._db.execute("SELECT event_id, body FROM events"):
+                try:
+                    body = json.loads(r["body"])
+                    if compute_event_id({k: v for k, v in body.items() if k != "event_id"}) != r["event_id"]:
+                        out.append(f"event {r['event_id']}: content hash mismatch")
+                except Exception as exc:  # noqa: BLE001
+                    out.append(f"event {r['event_id']}: unreadable body ({type(exc).__name__})")
+        return out
+
+    def atomic(self):
+        """``with store.atomic():`` - all statements inside commit together or not at all."""
+        store = self
+
+        class _Tx:
+            def __enter__(self):
+                store._lock.acquire()
+                store._db.execute("BEGIN IMMEDIATE")
+
+            def __exit__(self, et, ev, tb):
+                try:
+                    if store._db.in_transaction:  # SQLite rolls back by itself on e.g. SQLITE_FULL
+                        store._db.execute("ROLLBACK" if et else "COMMIT")
+                finally:
+                    store._lock.release()
+                return False
+        return _Tx()
+
+    def backup(self, dest: str | Path) -> None:
+        """Consistent online copy (SQLite backup API), safe while the node is running."""
+        dst = sqlite3.connect(str(dest))
+        try:
+            with self._lock:
+                self._db.backup(dst)
+        finally:
+            dst.close()
 
     def close(self) -> None:
         with self._lock:
@@ -172,6 +306,50 @@ class EventStore:
         with self._lock:
             return [self._row_to_env(r) for r in self._db.execute(q, args)]
 
+    def snapshot_bound(self) -> int:
+        """Highest rowid now stored. Rows inserted later get larger rowids (events are never
+        deleted), so ``rowid <= bound`` describes a fixed event set across several reads."""
+        with self._lock:
+            return self._db.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
+
+    def event_meta(self, status: str = "applied", bound: int | None = None) -> list["EventMeta"]:
+        """Every event as a light row: what the authority and timestamp checks read, without
+        the payload (kept only for membership events). About 1/10 the memory of Envelopes."""
+        q = ("SELECT event_id, origin, seq, lamport, type, created_at, json_extract(body, '$.refs'), "
+             "CASE WHEN type IN (?, ?) THEN json_extract(body, '$.payload') END FROM events WHERE status=?")
+        args: list[Any] = [EventType.MEMBERSHIP_GRANTED.value, EventType.MEMBERSHIP_REVOKED.value, status]
+        if bound is not None:
+            q += " AND rowid<=?"
+            args.append(bound)
+        intern: dict[str, str] = {}
+        out = []
+        with self._lock:
+            for eid, origin, seq, lam, typ, cat, refs, payload in self._db.execute(q + " ORDER BY lamport, event_id", args):
+                r = json.loads(refs) if refs and refs != "[]" else _NO_REFS
+                out.append(EventMeta(eid, intern.setdefault(origin, origin), seq, lam, intern.setdefault(typ, typ), cat, r,
+                                     json.loads(payload) if payload else None))
+        return out
+
+    def iter_events(self, status: str = "applied", bound: int | None = None, page: int = 2000) -> Iterator[Envelope]:
+        """Events in (lamport, event_id) order, read ``page`` rows at a time (keyset
+        pagination), so a full replay never holds more than one page of Envelopes."""
+        last: tuple[int, str] | None = None
+        while True:
+            q, args = "SELECT * FROM events WHERE status=?", [status]
+            if bound is not None:
+                q += " AND rowid<=?"
+                args.append(bound)
+            if last is not None:
+                q += " AND (lamport > ? OR (lamport = ? AND event_id > ?))"
+                args += [last[0], last[0], last[1]]
+            with self._lock:
+                rows = self._db.execute(q + " ORDER BY lamport, event_id LIMIT ?", args + [page]).fetchall()
+            for r in rows:
+                yield self._row_to_env(r)
+            if len(rows) < page:
+                return
+            last = (rows[-1]["lamport"], rows[-1]["event_id"])
+
     def event_rows(self, limit: int = 200, offset: int = 0) -> list[dict]:
         with self._lock:
             rows = self._db.execute(
@@ -187,7 +365,7 @@ class EventStore:
             return out
 
     # ---- inventory summaries (version vectors) --------------------------------
-    def summary(self, max_extras: int = 256) -> dict[str, Any]:
+    def summary(self, max_extras: int = MAX_EXTRAS) -> dict[str, Any]:
         """Version-vector style inventory: per origin, the highest contiguous seq held
         plus any held seqs beyond it (gaps arise from out-of-order relay)."""
         with self._lock:
@@ -204,6 +382,7 @@ class EventStore:
                 extras.setdefault(origin, []).append(seq)
                 vv.setdefault(origin, c)
         # compact extras that became contiguous
+        truncated, ranges, ranges_truncated = [], {}, []
         for origin, xs in list(extras.items()):
             c = vv[origin]
             rest = []
@@ -215,35 +394,60 @@ class EventStore:
             vv[origin] = c
             if rest:
                 extras[origin] = rest[:max_extras]
+                if len(rest) > max_extras:
+                    truncated.append(origin)
+                rs = _to_ranges(rest)
+                ranges[origin] = rs[:MAX_RANGES]
+                if len(rs) > MAX_RANGES:
+                    ranges_truncated.append(origin)
             else:
                 del extras[origin]
-        return {"vv": vv, "extras": extras}
+        # Wire format, all keys additive so older peers keep working:
+        #   vv               origin -> highest contiguous seq held
+        #   extras           origin -> lowest held seqs above vv (at most max_extras), for old peers
+        #   truncated        origins whose extras list was cut
+        #   ranges           origin -> every held seq above vv as [first, last] runs
+        #   ranges_truncated origins whose run list was cut at MAX_RANGES
+        # Ranges let a sender skip exactly what is held, even behind a gap no peer can fill
+        # (an expired or hop-limited event), so sync neither stalls nor resends duplicates.
+        return {"vv": vv, "extras": extras, "truncated": truncated, "ranges": ranges,
+                "ranges_truncated": ranges_truncated}
 
     @staticmethod
     def summary_covers(summary: dict, origin: str, seq: int) -> bool:
-        if summary.get("vv", {}).get(origin, 0) >= seq:
-            return True
-        return seq in summary.get("extras", {}).get(origin, [])
+        return summary_holds(summary, origin, seq)
 
     def missing_for(self, peer_summary: dict, limit: int = 200, max_bytes: int = 256 * 1024,
                     exclude_expired_relay: bool = True, at_ms: int | None = None,
-                    local_origin: str | None = None) -> list[Envelope]:
+                    local_origin: str | None = None, exclude: "set[str] | dict | None" = None) -> list[Envelope]:
         """Events this node holds that the peer's summary lacks, highest priority first.
 
         Membership events go first so receivers can verify authors of later events.
         Events past their hop budget or expiry are not offered for relay - except to
         let the original author's own events still reach direct peers.
+        ``exclude`` holds event ids the caller knows the peer has, or has in flight
+        (sent and not yet acknowledged): they are skipped, so a stale summary does not
+        cause the same events to be sent again.
+
+        Only metadata is scanned; bodies are loaded for the selected events alone.
         """
         at = at_ms or _ms()
-        vv = peer_summary.get("vv", {}) if isinstance(peer_summary, dict) else {}
-        extras = peer_summary.get("extras", {}) if isinstance(peer_summary, dict) else {}
+        horizon = described_horizon(peer_summary)
+        exclude = exclude or ()
         with self._lock:
-            rows = self._db.execute("SELECT * FROM events WHERE status='applied' ORDER BY (type LIKE 'MEMBERSHIP%') DESC, priority DESC, lamport ASC").fetchall()
-        out: list[Envelope] = []
+            rows = self._db.execute(
+                "SELECT event_id, origin, seq, type, hops, hop_limit, expires_at, length(body) AS blen FROM events "
+                "WHERE status='applied' ORDER BY (type LIKE 'MEMBERSHIP%') DESC, priority DESC, lamport ASC").fetchall()
+        chosen: list[str] = []
         size = 0
         for r in rows:
             o, s = r["origin"], r["seq"]
-            if vv.get(o, 0) >= s or s in extras.get(o, ()):
+            if r["event_id"] in exclude or summary_holds(peer_summary, o, s):
+                continue
+            if o in horizon and s > horizon[o]:
+                # The peer's list stopped short: it may hold this already. Fill the described
+                # gaps first; its next summary moves the horizon up. Without this, a full
+                # batch of re-sent duplicates could starve a low-priority gap forever.
                 continue
             is_own = local_origin is not None and o == local_origin
             if not is_own and exclude_expired_relay:
@@ -251,13 +455,17 @@ class EventStore:
                     continue
                 if r["expires_at"] is not None and at > r["expires_at"] and not r["type"].startswith("MEMBERSHIP"):
                     continue
-            env = self._row_to_env(r)
-            sz = len(r["body"]) + 140
-            if out and (len(out) >= limit or size + sz > max_bytes):
+            sz = r["blen"] + 140
+            if chosen and (len(chosen) >= limit or size + sz > max_bytes):
                 break
-            out.append(env)
+            chosen.append(r["event_id"])
             size += sz
-        return out
+        if not chosen:
+            return []
+        with self._lock:
+            full = {r["event_id"]: r for r in self._db.execute(
+                f"SELECT * FROM events WHERE event_id IN ({','.join('?' * len(chosen))})", chosen)}
+        return [self._row_to_env(full[i]) for i in chosen if i in full]
 
     # ---- acknowledgements / delivery state ----------------------------------
     def record_acks(self, peer_id: str, event_ids: Iterable[str]) -> int:

@@ -50,6 +50,31 @@ def cmd_group_init(a) -> None:
     print("Copy each directory to its device. Verify fingerprints out-of-band (QR / read aloud).")
 
 
+def cmd_backup(a) -> None:
+    from .storage.store import EventStore
+    out = Path(a.out)
+    if out.exists():
+        sys.exit(f"{out} exists; choose a new file")
+    st = EventStore(Path(a.data) / "events.db")
+    st.backup(out)
+    st.close()
+    print(f"backup written to {out} (restore: stop the node, copy it over {Path(a.data) / 'events.db'})")
+
+
+def cmd_verify(a) -> None:
+    from .storage.store import EventStore, StoreCorruptedError
+    try:
+        st = EventStore(Path(a.data) / "events.db")
+    except StoreCorruptedError as exc:
+        sys.exit(f"CORRUPT: {exc}")
+    problems = st.integrity_problems()
+    counts = st.counts()
+    st.close()
+    if problems:
+        sys.exit("CORRUPT:\n  " + "\n  ".join(problems[:20]))
+    print(f"ok: {counts.get('total', 0)} events, integrity check and content hashes pass")
+
+
 def cmd_identity(a) -> None:
     from .security.identity import Identity
     i = Identity.load_or_create(Path(a.data) / "identity.pem")
@@ -78,6 +103,8 @@ def cmd_node(a) -> None:
     node = _load_node(data)
     if a.api_host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("NEXUS_API_TOKEN"):
         sys.exit("refusing to expose the API on a non-loopback address without NEXUS_API_TOKEN")
+    if 0 < len(os.environ.get("NEXUS_API_TOKEN", "")) < 16:
+        sys.exit("NEXUS_API_TOKEN must be at least 16 characters")
 
     async def main():
         await node.start([TcpTransport(node, a.host, a.port)], discovery=a.discovery, mdns=a.mdns)
@@ -269,6 +296,13 @@ def main(argv=None) -> None:
     d.add_argument("--discovery", action="store_true")
     d.add_argument("--reset", action="store_true")
     d.set_defaults(fn=cmd_demo)
+    bk = sub.add_parser("backup", help="consistent copy of a node's event database (safe while running)")
+    bk.add_argument("--data", required=True)
+    bk.add_argument("--out", required=True)
+    bk.set_defaults(fn=cmd_backup)
+    vf = sub.add_parser("verify", help="check a node's database: SQLite integrity and every event's content hash")
+    vf.add_argument("--data", required=True)
+    vf.set_defaults(fn=cmd_verify)
     s = sub.add_parser("schemas")
     s.add_argument("--out", default="docs/schemas")
     s.set_defaults(fn=cmd_schemas)

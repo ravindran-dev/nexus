@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from . import PROTOCOL_VERSION, __version__
 from .geo.routing import RoadGraph
-from .graph.reducer import GraphState, reduce_events, state_digest
+from .graph.reducer import GraphState, reduce_stream, state_digest
 from .intelligence.verification import VerificationConfig, VerificationEngine, reports_from_state
 from .optimization.allocator import Allocator
 from .protocol.envelope import Envelope, EventType as E, Priority
@@ -30,6 +30,8 @@ from .sync.session import SyncSession
 
 log = logging.getLogger("nexus.node")
 DATA_DIR = Path(__file__).parent / "data"
+RENEW_BEFORE_MS = 7 * 86_400_000   # admin renews certificates this long before they expire
+RENEW_CHECK_S = 600.0
 
 
 def _ms() -> int:
@@ -45,6 +47,10 @@ class NodeConfig:
     demo_mode: bool = True
     accept_joins: bool = True          # admin only: let unenrolled devices ask to join
     requested_role: str = "rescue_volunteer"  # what this device asks for when it is not enrolled
+    # Inbound limit per peer (events/s, burst). Protects a device from a flooding member;
+    # it is also the ceiling on one link's sync throughput.
+    peer_event_rate: float = 200.0
+    peer_event_burst: float = 600.0
     verification: VerificationConfig = field(default_factory=VerificationConfig)
 
 
@@ -119,6 +125,8 @@ class NexusNode:
                 if await m.start():
                     self.discovery.append(m)
         self._tasks.append(asyncio.create_task(self._dial_loop()))
+        if self.is_admin:
+            self._tasks.append(asyncio.create_task(self._renewal_loop()))
         if self.replica.role is not None:
             self._advertise_capabilities()
         self.store.audit("node_started", node=self.node_id, version=__version__)
@@ -248,6 +256,69 @@ class NexusNode:
         self.block_peer(node_id, seconds=600, reason="join rejected")
         self._emit({"kind": "join", "peer": node_id, "state": "rejected"})
 
+    def renew_membership(self, node_id: str, valid_days: int = 30) -> Envelope:
+        """Admin: issue a fresh certificate for an existing member (same key, role and name)."""
+        if not self.is_admin:
+            raise PermissionError("only the group administrator can renew devices")
+        m = self.replica.membership
+        cert = m.certs.get(node_id)
+        if cert is None or cert.grant_event_id == "genesis":
+            raise KeyError("no renewable member with this node id")
+        if node_id in m.revoked:
+            raise PermissionError("this device was removed from the group")
+        env = self.replica.grant_membership(cert.public_key, cert.role, cert.display_name, valid_days)
+        self.store.audit("membership_renewed", peer=node_id)
+        return env
+
+    def renew_expiring(self, within_ms: int = RENEW_BEFORE_MS) -> list[str]:
+        """Admin: renew every member whose certificate expires within ``within_ms``."""
+        if not self.is_admin:
+            return []
+        m, now, renewed = self.replica.membership, _ms(), []
+        for cert in list(m.certs.values()):
+            if cert.grant_event_id == "genesis" or cert.node_id in m.revoked or cert.valid_until - now > within_ms:
+                continue
+            try:
+                self.renew_membership(cert.node_id)
+                renewed.append(cert.node_id)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not renew %s: %s", cert.node_id[:8], exc)
+        return renewed
+
+    async def _renewal_loop(self) -> None:
+        """Certificates expire (30 days by default). The administrator's node renews members
+        before that, so a long deployment keeps working while the admin device is on."""
+        while True:
+            self.renew_expiring()
+            self.checkpoint()
+            await asyncio.sleep(RENEW_CHECK_S)
+
+    def checkpoint(self) -> Envelope | None:
+        """Administrator: sign references to each member's latest event (at most 32, the
+        newest first). A reference proves the event already existed at the administrator's
+        signed time, which anchors that member's history before any later expiry
+        (security/authority.py). Carried by an ordinary capability advert, so peers that
+        predate checkpoints still accept and relay it."""
+        if not self.is_admin:
+            return None
+        latest: dict[str, tuple[int, str]] = {}
+        for env in self.store.events("applied"):
+            if env.origin != self.node_id and env.event_type not in (E.MEMBERSHIP_GRANTED.value, E.MEMBERSHIP_REVOKED.value):
+                if env.origin not in latest or env.seq > latest[env.origin][0]:
+                    latest[env.origin] = (env.seq, env.event_id)
+        done = self.store.kv_get("checkpoint_seqs", {}) or {}
+        fresh = {o: v for o, v in latest.items() if done.get(o, 0) < v[0]}
+        if not fresh:
+            return None
+        refs = [eid for _, eid in sorted(fresh.values(), reverse=True)][:32]
+        env = self.replica.create(E.CAPABILITY_ADVERTISEMENT, {
+            "display_name": self.config.display_name, "platform": self.config.platform,
+            "transports": [t.name for t in self.transports] or ["none"], "agents": [], "inference": [],
+            "battery_permille": None}, priority=Priority.LOW, refs=refs)
+        done.update({o: v[0] for o, v in fresh.items() if v[1] in refs})
+        self.store.kv_set("checkpoint_seqs", done)
+        return env
+
     def join_code(self) -> str:
         """Everything a new device needs to find and verify this group: group id and name,
         the admin public key (trust anchor), and this device's reachable addresses."""
@@ -369,14 +440,22 @@ class NexusNode:
     def graph(self) -> GraphState:
         v = self.store.version
         if self._state_cache is None or self._state_cache[0] != v:
-            self._state_cache = (v, reduce_events(self.group, self.store.events("applied")))
+            # Streamed: light metadata for the whole-set authority pass, then Envelopes one
+            # page at a time. Peak memory is the derived state, not the whole signed log.
+            bound = self.store.snapshot_bound()
+            self._state_cache = (v, reduce_stream(self.group, self.store.event_meta("applied", bound),
+                                                  self.store.iter_events("applied", bound)))
         return self._state_cache[1]
 
     def state(self) -> dict:
         return self.graph().to_dict()
 
     def digest(self) -> str:
-        return state_digest(self.graph())
+        g = self.graph()
+        c = getattr(self, "_digest_cache", None)
+        if c is None or c[0] is not g:          # one hash per derived state, not per poll
+            self._digest_cache = c = (g, state_digest(g))
+        return c[1]
 
     def assessment(self) -> dict:
         return self.verifier.assess(self.state())
@@ -426,8 +505,19 @@ class NexusNode:
         return self.create(E.ROAD_STATUS, {"segment_id": segment_id, "status": status, "observed_at": _ms(), "note": note},
                            refs=self.heads("road", segment_id, "status"), priority=Priority.HIGH)
 
-    def approve(self, incident_id: str, resource_id: str, units: int, assignment_id: str | None = None, note: str = "") -> Envelope:
+    def approve(self, incident_id: str, resource_id: str, units: int, assignment_id: str | None = None, note: str = "",
+                override: bool = False) -> Envelope:
+        """Coordinator approval. Refuses what this device can already see is wrong (unknown,
+        unavailable or incompatible resource, not enough free capacity) unless the coordinator
+        overrides with a note. It cannot see approvals made in another partition: those
+        surface as conflicts after the partitions merge."""
+        from .security.roles import can_emit
+        if not can_emit(self.replica.role, E.ASSIGNMENT_APPROVED.value):
+            raise PermissionError(f"role {self.replica.role} may not approve assignments")
         g = self.graph()
+        problems = self.approval_problems(incident_id, resource_id, units)
+        if problems and not (override and note.strip()):
+            raise ValueError("cannot approve: " + "; ".join(problems) + " (override with a note to approve anyway)")
         # reference approvals already known for this resource / incident: records causality
         refs = [a["approval"]["event_id"] for a in g.active_assignments()
                 if a["resource_id"] == resource_id or a["incident_id"] == incident_id][:32]
@@ -435,6 +525,54 @@ class NexusNode:
         return self.create(E.ASSIGNMENT_APPROVED, {"assignment_id": aid, "incident_id": incident_id,
                                                    "resource_id": resource_id, "units": units, "note": note},
                            refs=refs, priority=Priority.CRITICAL)
+
+    def approval_problems(self, incident_id: str, resource_id: str, units: int) -> list[str]:
+        g = self.graph()
+        inc, res = g.incidents.get(incident_id), g.resources.get(resource_id)
+        out = []
+        if inc is None:
+            out.append("unknown incident")
+        if res is None:
+            return out + ["resource not known to this device"]
+        if res["available"].conflicted:
+            out.append("availability reports conflict")
+        elif res["available"].value is False:
+            out.append("resource reported unavailable")
+        needed = {n["resource_type"] for n in ((inc["needs"].value if inc else None) or [])}
+        if needed and res["type"] not in needed:
+            out.append(f"{res['type']} does not match the incident's needs ({', '.join(sorted(needed))})")
+        cap = res["capacity"].value or 0
+        used = sum(a["units"] for a in g.active_assignments() if a["resource_id"] == resource_id)
+        if units > cap - used:
+            out.append(f"only {max(0, cap - used)} of {cap} unit(s) free")
+        return out
+
+    def acknowledge_assignment(self, assignment_id: str, available: bool | None = None, note: str = "") -> Envelope:
+        """Resource owner: accept an approved assignment (optionally marking the resource busy)."""
+        g = self.graph()
+        a = g.assignments.get(assignment_id)
+        if a is None or a["approval"] is None or a["state"] != "approved":
+            raise KeyError("no active approved assignment with this id")
+        res = g.resources.get(a["resource_id"])
+        if res is None or res["owner"] != self.node_id:
+            raise PermissionError("only the device that advertised this resource can accept its assignments")
+        refs = [a["approval"]["event_id"]] + (self.heads("resource", res["id"], "available") if available is not None else [])
+        payload = {"resource_id": res["id"], "note": note or f"accepted assignment {assignment_id}"}
+        if available is not None:
+            payload["available"] = available
+        return self.create(E.RESOURCE_UPDATED, payload, refs=refs, priority=Priority.HIGH)
+
+    def cancel_assignment(self, assignment_id: str, reason: str) -> Envelope:
+        """Coordinator: cancel a booking. References the approval and, if this device has seen
+        it, the owner's acceptance, so peers can tell a cancel that knew the crew had accepted
+        from one that raced it (the latter is raised as a conflict)."""
+        from .security.roles import can_emit
+        if not can_emit(self.replica.role, E.ASSIGNMENT_CANCELLED.value):
+            raise PermissionError(f"role {self.replica.role} may not cancel assignments")
+        a = self.graph().assignments.get(assignment_id)
+        refs = [x["event_id"] for x in (a.get("approval"), a.get("owner_ack")) if x] if a else []
+        return self.create(E.ASSIGNMENT_CANCELLED, {"assignment_id": assignment_id, "reason": reason}, refs=refs,
+                           priority=Priority.CRITICAL)
 
     def resolve_conflict(self, key: str, chosen_event_id: str | None, note: str, refs: list[str] | None = None) -> Envelope:
         if refs is None:

@@ -31,12 +31,13 @@ class Replica(val log: EventLog, val identity: Identity, val group: GroupConfig)
     fun create(type: String, payload: Map<String, Any?>, priority: Long = 1, refs: List<String> = emptyList(), hopLimit: Long = 8): Event = synchronized(lock) {
         val r = role ?: throw SecurityException("This device is not enrolled in the group yet")
         if (!Roles.canEmit(r, type)) throw SecurityException("Your role (${Roles.pretty(r)}) cannot do this")
+        membership.expiresAt(nodeId)?.let { if (System.currentTimeMillis() > it) throw SecurityException("This device's membership has expired. Ask the administrator to renew it") }
         if (!Schemas.valid(type, payload)) throw IllegalArgumentException("invalid $type payload")
         val (seq, lamport) = log.nextLocalClocks(nodeId)
         val (body, sig) = Envelope.build(identity, type, payload, seq, lamport, priority, hopLimit, refs = refs)
         val e = Event(body, sig)
         log.insert(e, own = true) // durable before any transmission
-        if (type in MEMBERSHIP) applyMembership(membership, e)
+        if (type in MEMBERSHIP) { applyMembership(membership, e); retryPending() }
         notify(e, "local"); e
     }
 
@@ -60,7 +61,11 @@ class Replica(val log: EventLog, val identity: Identity, val group: GroupConfig)
         val existing = log.eventAt(e.origin, e.seq)
         if (existing != null && existing != e.id) return "rejected:equivocation"
         if (e.type !in MEMBERSHIP) {
-            membership.isValidAuthor(e.origin, e.seq)?.let { return "rejected:$it" }
+            membership.isValidAuthor(e.origin, e.seq, e.createdAt)?.let {
+                // A renewal may still be on its way: hold the event as pending, as replica.py does.
+                if (it == "certificate_expired") return if (log.insert(e, "pending")) "pending" else "duplicate"
+                return "rejected:$it"
+            }
             if (!Roles.canEmit(membership.roleOf(e.origin), e.type)) return "rejected:unauthorized"
         }
         if (!log.insert(e)) return "duplicate"

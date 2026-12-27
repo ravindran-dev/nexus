@@ -41,9 +41,36 @@ from nexus.security.identity import Identity, verify_signature  # noqa: E402
 from nexus.storage.store import EventStore  # noqa: E402
 
 
+def _git(*args) -> str | None:
+    try:
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=10).stdout.strip() or None
+    except Exception:
+        return None
+
+
+def _versions() -> dict:
+    from importlib.metadata import PackageNotFoundError, version
+    import sqlite3
+    out = {"sqlite": sqlite3.sqlite_version}
+    for pkg in ("cryptography", "pydantic", "ortools", "scipy", "numpy", "fastapi", "uvicorn"):
+        try:
+            out[pkg] = version(pkg)
+        except PackageNotFoundError:
+            out[pkg] = None
+    return out
+
+
+ENV_CACHE: dict = {}
+
+
 def env_info() -> dict:
-    return {"platform": platform.platform(), "python": platform.python_version(), "cpu_count": os.cpu_count(),
-            "processor": platform.processor() or platform.machine()}
+    if not ENV_CACHE:
+        dirty = _git("status", "--porcelain", "--untracked-files=no")
+        ENV_CACHE.update({"platform": platform.platform(), "python": platform.python_version(), "cpu_count": os.cpu_count(),
+                          "processor": platform.processor() or platform.machine(), "commit": _git("rev-parse", "HEAD"),
+                          "working_tree": "modified (uncommitted changes present)" if dirty else "clean",
+                          "dependencies": _versions()})
+    return ENV_CACHE
 
 
 def pct(xs, p):
@@ -345,11 +372,132 @@ def bench_verification():
     VerificationEngine().duplicate_candidates(reps)
     ms = (time.perf_counter() - t0) * 1000
     default = next(r for r in rows if r["threshold"] == 0.6 and r["distance_m"] == 100)
+    # Held-out: datasets from seeds never used above, scored only at the shipped default
+    # configuration (no tuning on them). Same synthetic generator, so this guards against
+    # over-fitting the sweep, not against the generator being unrealistic.
+    held_out = []
+    for seed in HELD_OUT_SEEDS:
+        r2, t2 = synthetic_reports(random.Random(seed), 120)
+        true2 = {frozenset((a.id, b.id)) for i, a in enumerate(r2) for b in r2[i + 1:] if t2[a.id] == t2[b.id]}
+        pred2 = {frozenset((c.a, c.b)) for c in VerificationEngine().duplicate_candidates(r2)}
+        tp = len(pred2 & true2)
+        p_, r_ = (tp / len(pred2) if pred2 else 1.0), (tp / len(true2) if true2 else 1.0)
+        held_out.append({"seed": seed, "reports": len(r2), "true_pairs": len(true2), "precision": round(p_, 3),
+                         "recall": round(r_, 3), "f1": round(2 * p_ * r_ / (p_ + r_), 3) if p_ + r_ else 0})
+    agg = {k: round(statistics.mean(h[k] for h in held_out), 3) for k in ("precision", "recall", "f1")}
     return save("verification", "Duplicate-report detection on a labelled synthetic dataset", "measured-local", {
         "reports": len(reps), "true_events": len(set(truth.values())), "true_duplicate_pairs": len(pairs_true),
-        "default_config (D=100 m, T=10 min, theta=0.6)": default, "sweep": rows, "detection_ms": round(ms, 2)},
+        "dataset_seed (sweep)": 11, "default_config (D=100 m, T=10 min, theta=0.6)": default, "sweep": rows,
+        "held_out (default config, independent seeds)": {"mean": agg, "per_seed": held_out}, "detection_ms": round(ms, 2)},
         "Synthetic generator: GPS-like noise scaled to reported accuracy, 10% category label noise, reports of one event "
-        "within 8 minutes. Real-world precision/recall must be measured on labelled drill data.")
+        "within 8 minutes. The sweep and the default row use seed 11; held-out rows use other seeds at the default "
+        "configuration. Real-world precision/recall must be measured on labelled drill data.")
+
+
+HELD_OUT_SEEDS = (101, 202, 303, 404, 505)
+
+
+# ------------------------------------------------------------------------------ 7. scale (one process per size)
+SCALE_TIMEOUT_S = 900
+
+
+def _scale_child(n_events: int, rate: float = 200.0, mode: str = "burst", steady_per_s: float = 50.0) -> dict:
+    """4-node chain A-B-C-D over localhost TCP, file-backed SQLite. ``burst``: A creates
+    n_events at once (the worst case for queues and rate limits). ``steady``: A and D each
+    create events at ``steady_per_s``/2 per second (continuous field traffic, both directions).
+    Measured until every node holds every event."""
+    import resource
+    tmp = Path(tempfile.mkdtemp(prefix="nexus-scale-"))
+    async def run():
+        b = bootstrap_group()
+        nodes = [make_node(b, i, EventStore(tmp / f"n{i}.db")) for i in range(4)]
+        for x in nodes:
+            x.config.peer_event_rate, x.config.peer_event_burst = rate, max(600.0, rate * 3)
+        await _chain(nodes)
+        await asyncio.sleep(0.3)
+        arrived: dict[str, float] = {}
+        nodes[3].replica.listeners.append(lambda env, src: arrived.setdefault(env.event_id, time.perf_counter()))
+        nodes[0].replica.listeners.append(lambda env, src: arrived.setdefault(env.event_id, time.perf_counter())
+                                          if src != "local" else None)
+        g = nodes[0].road_graph
+        created: dict[str, float] = {}
+        cpu0, t0 = time.process_time(), time.perf_counter()
+        for k in range(n_events):
+            src = nodes[0] if mode == "burst" or k % 2 == 0 else nodes[3]
+            env = src.create(E.INCIDENT_CREATED, incident(g, title=f"s{k}"))
+            created[env.event_id] = time.perf_counter()
+            if mode == "steady":
+                await asyncio.sleep(max(0.0, t0 + (k + 1) / steady_per_s - time.perf_counter()))
+            elif k % 200 == 0:
+                await asyncio.sleep(0)         # let the event loop push while we keep creating
+        create_s = time.perf_counter() - t0
+        while len(set(created) & set(arrived)) < n_events and time.perf_counter() - t0 < SCALE_TIMEOUT_S:
+            await asyncio.sleep(0.05)
+        deliver_s = time.perf_counter() - t0
+        while (len({x.digest() for x in nodes}) != 1 or len({x.store.counts().get("applied") for x in nodes}) != 1) \
+                and time.perf_counter() - t0 < SCALE_TIMEOUT_S:
+            await asyncio.sleep(0.1)
+        converge_s = time.perf_counter() - t0
+        cpu = time.process_time() - cpu0
+        lat = [(arrived[i] - created[i]) * 1000 for i in created if i in arrived]
+        sent = sum(s.link.bytes_sent for x in nodes for s in x.sessions.values())
+        stats = {"received": sum(x.metrics["events_received"] for x in nodes),
+                 "duplicates_suppressed": sum(x.metrics["duplicates_suppressed"] for x in nodes),
+                 "rate_limited_batches": sum(x.metrics["rate_limited"] for x in nodes),
+                 "sent_push": sum(x.metrics["events_sent_push"] for x in nodes),
+                 "sent_pull": sum(x.metrics["events_sent_pull"] for x in nodes),
+                 "dropped_by_rate_limit": sum(x.metrics["events_dropped_rate"] for x in nodes),
+                 "necessary_transfers": 3 * n_events}
+        for x in nodes:
+            await x.stop()
+            x.store._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            x.store.close()
+        db = [(tmp / f"n{i}.db").stat().st_size for i in range(4)]
+        return {"events": n_events, "mode": mode if mode == "burst" else f"steady {steady_per_s:g}/s (A and D)",
+                "peer_event_rate": rate, "delivered_to_far_end": f"{len(lat)}/{n_events}",
+                "delivery_ratio": round(len(lat) / n_events, 4),
+                "create_throughput_per_s": round(n_events / create_s), "end_to_end_throughput_per_s": round(len(lat) / deliver_s, 1),
+                "latency_to_far_end_ms": summ(lat) if lat else None, "all_delivered_s": round(deliver_s, 2),
+                "converged_s (identical digests)": round(converge_s, 2),
+                "bytes_on_links_total": sent, "bytes_per_event_per_link": round(sent / n_events / 3),
+                "db_size_bytes_per_node_median": int(statistics.median(db)), "db_bytes_per_event": round(statistics.median(db) / n_events),
+                "peak_rss_mb_process (4 nodes in one process)": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
+                "cpu_utilisation (process CPU s / wall s, 1.0 = one core)": round(cpu / converge_s, 2), **stats}
+    try:
+        return asyncio.run(run())
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def bench_scale(sizes, extra=True):
+    """Bursts at the default per-peer limit, plus (full mode) one burst at a higher limit and
+    a steady two-way stream, each in a fresh subprocess so memory figures are per run."""
+    runs = [(n, 200.0, "burst") for n in sizes]
+    if extra:
+        runs += [(10_000, 1000.0, "burst"), (3_000, 200.0, "steady")]
+    print(f"[7] scale: {runs} through a 4-node chain")
+    rows = []
+    for n, rate, mode in runs:
+        try:
+            r = subprocess.run([sys.executable, __file__, "--scale-child", str(n), "--scale-rate", str(rate), "--scale-mode", mode],
+                               capture_output=True, text=True, timeout=SCALE_TIMEOUT_S + 120)
+        except subprocess.TimeoutExpired:
+            rows.append({"events": n, "mode": mode, "peer_event_rate": rate, "error": f"did not finish within {SCALE_TIMEOUT_S + 120} s"})
+            print(f"  {n} {mode} @{rate:g}/s: TIMEOUT")
+            continue
+        if r.returncode != 0:
+            rows.append({"events": n, "mode": mode, "peer_event_rate": rate, "error": (r.stderr or r.stdout)[-800:]})
+            print(f"  {n} {mode} @{rate:g}/s: FAILED")
+            continue
+        rows.append(json.loads(r.stdout.strip().splitlines()[-1]))
+        print(f"  {n} {mode} @{rate:g}/s: {rows[-1]['delivered_to_far_end']} delivered, converged {rows[-1]['converged_s (identical digests)']} s")
+    return save("scale", "Scale: N reports through a 4-node chain (localhost TCP, file-backed SQLite)",
+                "measured-local", {"runs": rows},
+                "Burst: every event is created at A at once and must cross 3 links to reach D. Steady: A and D each "
+                "create events at a fixed rate. necessary_transfers = 3 x events (one copy per link); received - "
+                "necessary = redundant copies. Default per-peer inbound limit 200 events/s (burst 600); the 1000/s "
+                "row shows the same workload with that limit raised. Peak RSS is for one process holding all four nodes.")
 
 
 # ------------------------------------------------------------------------------ 6. baselines (simulation)
@@ -451,8 +599,11 @@ def _simulate(rng, n_nodes=20, steps=240, p_meet=0.015):
 
 # ------------------------------------------------------------------------------ main
 def summary_md(docs):
+    e = env_info()
     lines = ["# NEXUS benchmark summary", "", f"Generated {datetime.now(timezone.utc).isoformat(timespec='seconds')} by "
              "`benchmarks/run_all.py` on " + platform.platform() + ".", "",
+             f"Commit `{e['commit']}` ({e['working_tree']}), Python {e['python']}, {e['cpu_count']} CPUs. "
+             "Dependencies: " + ", ".join(f"{k} {v}" for k, v in e["dependencies"].items()) + ".", "",
              "Kinds: **measured-local** = real code on this machine (no radio); **simulated** = discrete-event model.", ""]
     for d in docs:
         lines += [f"## {d['title']}", "", f"*Kind: {d['kind']}*", "", "```json", json.dumps(d["results"], indent=2), "```", "",
@@ -463,10 +614,20 @@ def summary_md(docs):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--scale-child", type=int, help=argparse.SUPPRESS)
+    ap.add_argument("--scale-rate", type=float, default=200.0, help=argparse.SUPPRESS)
+    ap.add_argument("--scale-mode", default="burst", help=argparse.SUPPRESS)
+    ap.add_argument("--scale", default="100,1000,10000", help="comma-separated event counts for the scale run ('' to skip)")
     a = ap.parse_args()
+    if a.scale_child:
+        print(json.dumps(_scale_child(a.scale_child, a.scale_rate, a.scale_mode)))
+        return
     q = a.quick
+    sizes = [int(x) for x in a.scale.split(",") if x.strip()]
     docs = [bench_protocol(300 if q else 1000), bench_sync(3 if q else 10, 20 if q else 50), bench_durability(3 if q else 10),
             bench_allocation(15 if q else 50), bench_verification(), bench_baselines(5 if q else 20)]
+    if sizes:
+        docs.append(bench_scale(sizes[:1] if q else sizes, extra=not q))
     summary_md(docs)
     print(f"done -> {OUT}")
 

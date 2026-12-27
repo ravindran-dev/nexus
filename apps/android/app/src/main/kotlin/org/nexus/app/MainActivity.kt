@@ -2,6 +2,8 @@
 
 package org.nexus.app
 
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -93,6 +95,8 @@ class MainActivity : ComponentActivity() {
         Regex("NEXUS1:[A-Za-z0-9_\\-]+").find(t.replace("\\s".toRegex(), ""))?.let { Incoming.code = it.value }
     }
     override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); take(intent) }
+    override fun onStart() { super.onStart(); Engine.setVisible(true) }
+    override fun onStop() { Engine.setVisible(false); super.onStop() }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         take(intent)
@@ -130,7 +134,7 @@ fun Root() {
 @Composable fun ErrorText(t: String?) { if (!t.isNullOrEmpty()) Text(t, color = C.red, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp)) }
 
 /** Two-step confirm: first tap arms, second tap within 4 s runs. */
-@Composable fun ArmButton(label: String, armedLabel: String = "Tap again to confirm", modifier: Modifier = Modifier, onConfirm: () -> Unit) {
+@Composable fun ArmButton(label: String, modifier: Modifier = Modifier, armedLabel: String = "Tap again to confirm", onConfirm: () -> Unit) {
     var armed by remember { mutableStateOf(false) }
     LaunchedEffect(armed) { if (armed) { delay(4000); armed = false } }
     OutlinedButton({ if (armed) { armed = false; onConfirm() } else armed = true }, modifier,
@@ -147,8 +151,8 @@ fun Root() {
 // ---------------------------------------------------------------- onboarding
 @Composable
 fun Onboarding() {
-    var name by remember { mutableStateOf(Engine.state.value.name) }
-    var code by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf(Engine.state.value.name) }
+    var code by rememberSaveable { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Incoming.code) { Incoming.code?.let { code = it; Incoming.code = null } }
     val scope = rememberCoroutineScope()
@@ -156,8 +160,14 @@ fun Onboarding() {
     val scan = rememberLauncherForActivityResult(ScanContract()) { r -> r.contents?.let { code = it; if (name.isNotBlank()) join(it) } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(20.dp))
-        Text("NEXUS", fontSize = 30.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = C.teal)
-        Text("Offline disaster coordination", fontSize = 17.sp, color = C.text2)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(52.dp))
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text("NEXUS", fontSize = 28.sp, fontWeight = FontWeight.Black, letterSpacing = 6.sp, color = C.text)
+                Text("Offline disaster coordination", fontSize = 15.sp, color = C.text2)
+            }
+        }
         Muted("Reports are signed on this phone and shared directly with nearby phones and laptops. No internet or server needed.", 14)
         Card {
             H("1 · Name this device")
@@ -172,7 +182,7 @@ fun Onboarding() {
             ErrorText(err)
             OutlinedButton({ join(code) }, Modifier.fillMaxWidth(), enabled = code.isNotBlank(), shape = RoundedCornerShape(10.dp)) { Text("Join with code") }
         }
-        Card { H("This device's fingerprint"); Fp(Engine.state.value.fingerprint, 16); Spacer(Modifier.height(6.dp)); Muted("The coordinator checks this before approving you.") }
+        Card { H("This device's fingerprint"); Fp(Engine.state.collectAsStateWithLifecycle().value.fingerprint, 16); Spacer(Modifier.height(6.dp)); Muted("The coordinator checks this before approving you.") }
     }
 }
 
@@ -223,6 +233,7 @@ fun Main(s: UiState) {
                 Text(if (n > 0) "$n connected" else "No devices", fontSize = 12.sp, color = C.text2)
             }
         }
+        s.serviceError?.let { Text("⚠ $it", color = C.amber, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().background(C.surface2).padding(horizontal = 16.dp, vertical = 7.dp)) }
         flash.msg?.let { Text((if (flash.err) "⚠ " else "✓ ") + it, color = if (flash.err) C.red else C.teal, fontSize = 13.sp,
             modifier = Modifier.fillMaxWidth().background(C.surface2).padding(horizontal = 16.dp, vertical = 7.dp)) }
         Box(Modifier.weight(1f)) {
@@ -248,17 +259,26 @@ fun Main(s: UiState) {
 sealed interface Panel { data object Hint : Panel; data object Report : Panel; data object Resource : Panel; data class Road(val seg: Segment) : Panel
     data class Inc(val id: String) : Panel; data class Route(val id: String) : Panel }
 
+/** Panels survive rotation and process restore. A road panel holds a map object, so it falls back to the hint. */
+val PanelSaver = androidx.compose.runtime.saveable.Saver<Panel, String>(
+    save = { p -> when (p) { Panel.Report -> "report"; Panel.Resource -> "resource"; is Panel.Inc -> "inc:" + p.id; is Panel.Route -> "route:" + p.id; else -> "hint" } },
+    restore = { v -> when { v == "report" -> Panel.Report; v == "resource" -> Panel.Resource; v.startsWith("inc:") -> Panel.Inc(v.substring(4))
+        v.startsWith("route:") -> Panel.Route(v.substring(6)); else -> Panel.Hint } })
+val LocSaver = androidx.compose.runtime.saveable.Saver<Loc?, List<Any>>(
+    save = { l -> l?.let { listOf(it.lat, it.lon, it.accuracyM, it.source) } ?: emptyList() },
+    restore = { v -> if (v.size == 4) Loc(v[0] as Double, v[1] as Double, v[2] as Long, v[3] as String) else null })
+
 @Composable
 fun MapScreen(s: UiState, flash: Flash, open: (String) -> Unit) {
     val ctx = LocalContext.current
     var map by remember { mutableStateOf<RoadMap?>(null) }
     var mapErr by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { withContext(Dispatchers.Default) { runCatching { RoadMap.load(ctx) } }.onSuccess { map = it }.onFailure { mapErr = "Offline map could not be loaded (${it.message}). Reporting still works with My location." } }
-    var panel by remember { mutableStateOf<Panel>(Panel.Hint) }
-    var picked by remember { mutableStateOf<Loc?>(null) }
+    var panel by rememberSaveable(stateSaver = PanelSaver) { mutableStateOf<Panel>(Panel.Hint) }
+    var picked by rememberSaveable(stateSaver = LocSaver) { mutableStateOf<Loc?>(null) }
     val routing = panel as? Panel.Route
     val picking = panel == Panel.Report || panel == Panel.Resource || routing != null
-    var mode by remember { mutableStateOf("vehicle") }
+    var mode by rememberSaveable { mutableStateOf("vehicle") }
     LaunchedEffect(Nav.routeTo) { Nav.routeTo?.let { id -> picked = null
         mode = if (s.graph?.incidents?.get(id)?.needs?.value.orEmpty().any { it.type == "boat" }) "boat" else "vehicle"
         panel = Panel.Route(id); Nav.routeTo = null } }
@@ -339,8 +359,9 @@ fun currentLocation(ctx: Context, cb: (Loc?) -> Unit) {
 
 @Composable
 fun ReportForm(s: UiState, picked: Loc?, setLoc: (Loc) -> Unit, flash: Flash, onCancel: () -> Unit, onDone: (String) -> Unit) {
-    var title by remember { mutableStateOf("") }; var cat by remember { mutableStateOf("stranded_people") }; var sev by remember { mutableIntStateOf(4) }
-    var people by remember { mutableStateOf("") }; var need by remember { mutableStateOf("") }; var desc by remember { mutableStateOf("") }
+    // rememberSaveable: a half-written report survives rotation, and the app being killed in the background.
+    var title by rememberSaveable { mutableStateOf("") }; var cat by rememberSaveable { mutableStateOf("stranded_people") }; var sev by rememberSaveable { mutableIntStateOf(4) }
+    var people by rememberSaveable { mutableStateOf("") }; var need by rememberSaveable { mutableStateOf("") }; var desc by rememberSaveable { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Row(verticalAlignment = Alignment.CenterVertically) { Text("Report an incident", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); TextButton(onCancel) { Text("Cancel", color = C.muted) } }
@@ -363,14 +384,14 @@ fun ReportForm(s: UiState, picked: Loc?, setLoc: (Loc) -> Unit, flash: Flash, on
             var id: String? = null
             val e = Engine.act { n -> id = n.report(cat, title.trim(), desc.trim(), picked!!, sev, people.toIntOrNull(), if (need.isEmpty()) emptyList() else listOf(Need(need, 1))).id }
             busy = false
-            if (e != null) err = e else { flash.ok(if (s.peers.isNotEmpty()) "Report signed and sent to ${s.peers.size} device${if (s.peers.size > 1) "s" else ""}" else "Report saved on this phone · sends when a device is in range"); onDone(id!!) }
+            if (e != null) err = e else { flash.ok(if (s.peers.isNotEmpty()) "Report saved here · sending to ${s.peers.size} connected device${if (s.peers.size > 1) "s" else ""}" else "Report saved on this phone · not sent yet, sends when a device is in range"); onDone(id!!) }
         } }
     }, Modifier.fillMaxWidth().height(50.dp), enabled = !busy, shape = RoundedCornerShape(10.dp)) { Text(if (busy) "Signing…" else "Sign & send report", fontWeight = FontWeight.Bold) }
 }
 
 @Composable
 fun ResourceForm(picked: Loc?, setLoc: (Loc) -> Unit, flash: Flash, onCancel: () -> Unit, onDone: () -> Unit) {
-    var type by remember { mutableStateOf("boat") }; var name by remember { mutableStateOf("") }; var cap by remember { mutableStateOf("1") }
+    var type by rememberSaveable { mutableStateOf("boat") }; var name by rememberSaveable { mutableStateOf("") }; var cap by rememberSaveable { mutableStateOf("1") }
     var err by remember { mutableStateOf<String?>(null) }; val scope = rememberCoroutineScope()
     Row(verticalAlignment = Alignment.CenterVertically) { Text("Add a resource", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); TextButton(onCancel) { Text("Cancel", color = C.muted) } }
     Muted("Something your team can send. Only this phone can update it later.", 12); Spacer(Modifier.height(10.dp))
@@ -481,7 +502,7 @@ fun IncidentList(s: UiState, open: (String) -> Unit) {
 @Composable
 fun IncidentDetail(s: UiState, i: Incident, flash: Flash, back: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var obs by remember(i.id) { mutableStateOf("") }; var err by remember { mutableStateOf<String?>(null) }
+    var obs by rememberSaveable(i.id) { mutableStateOf("") }; var err by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TextButton(back, contentPadding = PaddingValues(0.dp)) { Text("← Back", color = C.muted) }
         Text(i.title, fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -504,9 +525,9 @@ fun IncidentDetail(s: UiState, i: Incident, flash: Flash, back: () -> Unit) {
             if (i.observations.isEmpty()) Muted("None yet.")
             Spacer(Modifier.height(8.dp)); Field(obs, "What do you see here?", { obs = it.take(500) }, lines = 2); ErrorText(err)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("supports" to "Add observation", "contradicts" to "Report contradiction").forEach { (st, l) ->
+                listOf("supports" to "Confirm", "contradicts" to "Contradict").forEach { (st, l) ->
                     OutlinedButton({ if (obs.isBlank()) err = "Write what you see first." else scope.launch {
-                        err = Engine.act { it.observe(i, obs.trim(), st) }; if (err == null) { obs = ""; flash.ok("Observation signed and shared") } } }, Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text(l, fontSize = 13.sp) } }
+                        err = Engine.act { it.observe(i, obs.trim(), st) }; if (err == null) { obs = ""; flash.ok("Observation signed and shared") } } }, Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) { Text(l, fontSize = 14.sp, maxLines = 1) } }
             }
         }
         Card {

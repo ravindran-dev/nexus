@@ -2,12 +2,24 @@
   "name": "allocation",
   "title": "Resource recommendation: greedy baseline vs min-cost flow (random synthetic cases)",
   "kind": "measured-local",
-  "generated_at": "2026-12-10T05:11:15+00:00",
+  "generated_at": "2026-12-20T16:34:02+00:00",
   "environment": {
-    "platform": "Linux-6.18.44-fc-v1478-x86_64-with-glibc2.39",
+    "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
     "python": "3.13.18",
     "cpu_count": 4,
-    "processor": "x86_64"
+    "processor": "x86_64",
+    "commit": "657b16ac45bb278b7d785c23332066b8982f204a",
+    "working_tree": "modified (uncommitted changes present)",
+    "dependencies": {
+      "sqlite": "3.53.1",
+      "cryptography": "51.0.1",
+      "pydantic": "2.14.4",
+      "ortools": "9.15.6755",
+      "scipy": "1.18.1",
+      "numpy": "2.5.5",
+      "fastapi": "0.168.3",
+      "uvicorn": "0.58.0"
+    }
   },
   "results": {
     "cases": 50,
@@ -23,17 +35,17 @@
     },
     "greedy_compute_ms": {
       "n": 50,
-      "median": 2.21,
-      "p95": 5.89,
-      "min": 0.36,
-      "max": 7.16
+      "median": 3.13,
+      "p95": 7.93,
+      "min": 0.51,
+      "max": 9.76
     },
     "mincost_compute_ms": {
       "n": 50,
-      "median": 2.42,
-      "p95": 6.12,
-      "min": 0.39,
-      "max": 39.1
+      "median": 3.33,
+      "p95": 8.7,
+      "min": 0.54,
+      "max": 54.24
     },
     "urgency_weighted_unmet_total": {
       "greedy": 58.86,
@@ -43,19 +55,19 @@
       {
         "incidents": 10,
         "resources": 5,
-        "compute_ms": 1.0,
+        "compute_ms": 1.8,
         "solver": "ortools_min_cost_flow"
       },
       {
         "incidents": 50,
         "resources": 16,
-        "compute_ms": 21.2,
+        "compute_ms": 31.0,
         "solver": "ortools_min_cost_flow"
       },
       {
         "incidents": 150,
         "resources": 50,
-        "compute_ms": 224.4,
+        "compute_ms": 297.3,
         "solver": "ortools_min_cost_flow"
       }
     ],

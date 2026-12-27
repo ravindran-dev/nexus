@@ -2,66 +2,78 @@
   "name": "durability",
   "title": "Crash durability: events acknowledged before SIGKILL that survive restart",
   "kind": "measured-local",
-  "generated_at": "2026-12-10T05:10:56+00:00",
+  "generated_at": "2026-12-20T16:34:02+00:00",
   "environment": {
-    "platform": "Linux-6.18.44-fc-v1478-x86_64-with-glibc2.39",
+    "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
     "python": "3.13.18",
     "cpu_count": 4,
-    "processor": "x86_64"
+    "processor": "x86_64",
+    "commit": "657b16ac45bb278b7d785c23332066b8982f204a",
+    "working_tree": "modified (uncommitted changes present)",
+    "dependencies": {
+      "sqlite": "3.53.1",
+      "cryptography": "51.0.1",
+      "pydantic": "2.14.4",
+      "ortools": "9.15.6755",
+      "scipy": "1.18.1",
+      "numpy": "2.5.5",
+      "fastapi": "0.168.3",
+      "uvicorn": "0.58.0"
+    }
   },
   "results": {
     "trials": 10,
-    "acknowledged_writes_total": 4505,
+    "acknowledged_writes_total": 4865,
     "lost_after_restart": 0,
     "per_trial": [
       {
         "trial": 1,
-        "acknowledged_writes": 398,
+        "acknowledged_writes": 1050,
         "lost": 0
       },
       {
         "trial": 2,
-        "acknowledged_writes": 391,
+        "acknowledged_writes": 726,
         "lost": 0
       },
       {
         "trial": 3,
-        "acknowledged_writes": 900,
+        "acknowledged_writes": 471,
         "lost": 0
       },
       {
         "trial": 4,
-        "acknowledged_writes": 1024,
+        "acknowledged_writes": 355,
         "lost": 0
       },
       {
         "trial": 5,
-        "acknowledged_writes": 623,
+        "acknowledged_writes": 477,
         "lost": 0
       },
       {
         "trial": 6,
-        "acknowledged_writes": 239,
+        "acknowledged_writes": 478,
         "lost": 0
       },
       {
         "trial": 7,
-        "acknowledged_writes": 147,
+        "acknowledged_writes": 607,
         "lost": 0
       },
       {
         "trial": 8,
-        "acknowledged_writes": 386,
+        "acknowledged_writes": 216,
         "lost": 0
       },
       {
         "trial": 9,
-        "acknowledged_writes": 169,
+        "acknowledged_writes": 213,
         "lost": 0
       },
       {
         "trial": 10,
-        "acknowledged_writes": 228,
+        "acknowledged_writes": 272,
         "lost": 0
       }
     ]

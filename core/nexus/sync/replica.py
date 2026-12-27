@@ -25,6 +25,7 @@ from ..security.membership import GroupConfig, Membership
 from ..security.roles import can_emit
 from ..storage.store import EventStore
 
+MAX_PENDING = 20_000  # held events (unknown author, expired certificate) before new ones are refused
 MEMBERSHIP_TYPES = {EventType.MEMBERSHIP_GRANTED.value, EventType.MEMBERSHIP_REVOKED.value}
 
 
@@ -90,14 +91,21 @@ class Replica:
             raise PermissionError("this device is not enrolled in the group")
         if not can_emit(role, et):
             raise PermissionError(f"role {role} may not emit {et}")
+        expires = self.membership.expires_at(self.node_id)
+        if expires is not None and _ms() > expires:
+            raise PermissionError("this device's membership has expired: ask the administrator to renew it")
         payload = normalize_payload(et, payload)
-        seq, lamport = self.store.next_local_clocks(self.node_id)
-        env = build_envelope(signer=self.identity, event_type=et, payload=payload, author_seq=seq,
-                             logical_clock=lamport, priority=priority, hop_limit=hop_limit,
-                             ttl_ms=ttl_ms, refs=refs)
-        self.store.insert_event(env)  # durable before any transmission (FR-02)
+        # Reserving the sequence number and storing the event commit together: a failed
+        # write (disk full, I/O error) must not leave a seq gap that peers wait on forever.
+        with self.store.atomic():
+            seq, lamport = self.store.next_local_clocks(self.node_id)
+            env = build_envelope(signer=self.identity, event_type=et, payload=payload, author_seq=seq,
+                                 logical_clock=lamport, priority=priority, hop_limit=hop_limit,
+                                 ttl_ms=ttl_ms, refs=refs)
+            self.store.insert_event(env)  # durable before any transmission (FR-02)
         if et in MEMBERSHIP_TYPES:
             self._apply_membership(self.membership, env)
+            self._retry_pending()  # held events may be valid now (new member, renewed certificate)
         self.store.audit("event_created", event_id=env.event_id, type=et)
         self._notify(env, "local")
         return env
@@ -116,6 +124,16 @@ class Replica:
         return f"rejected:{reason}"
 
     def _ingest(self, raw: Any, from_peer: str | None) -> str:
+        # Fast path: an id this store already holds was validated when it was stored. The
+        # copy is not stored or relayed again, so skipping its parse and signature check is
+        # safe; a forged copy that reuses the id cannot replace the stored event.
+        try:
+            known = isinstance(raw, dict) and isinstance(raw["body"]["event_id"], str) \
+                and self.store.has_event(raw["body"]["event_id"])
+        except (KeyError, TypeError):
+            known = False
+        if known:
+            return "duplicate"
         try:
             if isinstance(raw, (bytes, str)):
                 if len(raw) > MAX_ENVELOPE_BYTES * 2:
@@ -143,6 +161,8 @@ class Replica:
             pub = self.membership.public_key(env.origin)
         if pub is None:
             # Unknown author: verifiable later once its certificate arrives.
+            if self.store.counts().get("pending", 0) >= MAX_PENDING:
+                return self._reject("pending_full", raw, from_peer)
             env.relay.hops += 1
             env.relay.received_from = from_peer
             env.relay.received_at = _ms()
@@ -161,7 +181,15 @@ class Replica:
             return self._reject("equivocation", raw, from_peer)
 
         if env.event_type not in MEMBERSHIP_TYPES:
-            ok, why = self.membership.is_valid_author(env.origin, env.seq, None)
+            ok, why = self.membership.is_valid_author(env.origin, env.seq, env.body["created_at"])
+            if why == "certificate_expired" and self.store.counts().get("pending", 0) < MAX_PENDING:
+                # The renewal may simply not have reached us yet (partition, delayed relay).
+                # Hold it like an unknown author's event: not applied, not relayed, re-checked
+                # whenever a membership event lands. If no renewal ever covers it, it stays out.
+                env.relay.hops += 1
+                env.relay.received_from = from_peer
+                env.relay.received_at = _ms()
+                return "pending" if self.store.insert_event(env, status="pending", reason=why) else "duplicate"
             if not ok:
                 return self._reject(why, raw, from_peer)
             role = self.membership.role_of(env.origin)

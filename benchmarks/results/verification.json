@@ -2,17 +2,30 @@
   "name": "verification",
   "title": "Duplicate-report detection on a labelled synthetic dataset",
   "kind": "measured-local",
-  "generated_at": "2026-12-10T05:10:56+00:00",
+  "generated_at": "2026-12-20T16:34:02+00:00",
   "environment": {
-    "platform": "Linux-6.18.44-fc-v1478-x86_64-with-glibc2.39",
+    "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
     "python": "3.13.18",
     "cpu_count": 4,
-    "processor": "x86_64"
+    "processor": "x86_64",
+    "commit": "657b16ac45bb278b7d785c23332066b8982f204a",
+    "working_tree": "modified (uncommitted changes present)",
+    "dependencies": {
+      "sqlite": "3.53.1",
+      "cryptography": "51.0.1",
+      "pydantic": "2.14.4",
+      "ortools": "9.15.6755",
+      "scipy": "1.18.1",
+      "numpy": "2.5.5",
+      "fastapi": "0.168.3",
+      "uvicorn": "0.58.0"
+    }
   },
   "results": {
     "reports": 253,
     "true_events": 120,
     "true_duplicate_pairs": 207,
+    "dataset_seed (sweep)": 11,
     "default_config (D=100 m, T=10 min, theta=0.6)": {
       "threshold": 0.6,
       "distance_m": 100,
@@ -97,10 +110,10 @@
       {
         "threshold": 0.8,
         "distance_m": 50,
-        "precision": 0.995,
-        "recall": 0.874,
-        "f1": 0.931,
-        "predicted_pairs": 182
+        "precision": 0.994,
+        "recall": 0.865,
+        "f1": 0.925,
+        "predicted_pairs": 180
       },
       {
         "threshold": 0.8,
@@ -119,7 +132,56 @@
         "predicted_pairs": 185
       }
     ],
-    "detection_ms": 2.21
+    "held_out (default config, independent seeds)": {
+      "mean": {
+        "precision": 0.979,
+        "recall": 0.87,
+        "f1": 0.921
+      },
+      "per_seed": [
+        {
+          "seed": 101,
+          "reports": 252,
+          "true_pairs": 210,
+          "precision": 0.984,
+          "recall": 0.9,
+          "f1": 0.94
+        },
+        {
+          "seed": 202,
+          "reports": 256,
+          "true_pairs": 207,
+          "precision": 0.97,
+          "recall": 0.923,
+          "f1": 0.946
+        },
+        {
+          "seed": 303,
+          "reports": 252,
+          "true_pairs": 207,
+          "precision": 0.973,
+          "recall": 0.86,
+          "f1": 0.913
+        },
+        {
+          "seed": 404,
+          "reports": 281,
+          "true_pairs": 264,
+          "precision": 1.0,
+          "recall": 0.86,
+          "f1": 0.925
+        },
+        {
+          "seed": 505,
+          "reports": 269,
+          "true_pairs": 244,
+          "precision": 0.97,
+          "recall": 0.807,
+          "f1": 0.881
+        }
+      ]
+    },
+    "detection_ms": 3.12
   },
-  "notes": "Synthetic generator: GPS-like noise scaled to reported accuracy, 10% category label noise, reports of one event within 8 minutes. Real-world precision/recall must be measured on labelled drill data."
+  "notes": "Synthetic generator: GPS-like noise scaled to reported accuracy, 10% category label noise, reports of one event within 8 minutes. The sweep and the default row use seed 11; held-out rows use other seeds at the default configuration. Real-world precision/recall must be measured on labelled drill data."
 }

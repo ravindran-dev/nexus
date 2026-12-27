@@ -6,8 +6,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.NetworkInterface
-import java.net.ServerSocket
-import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -33,7 +31,11 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     @Volatile var joinState: String = if (replica.role == null) "pending" else "approved"; private set
     @Volatile private var running = false
-    private var server: ServerSocket? = null
+    @Volatile private var foreground = true
+    @Volatile private var startedAt = 0L
+    @Volatile private var lastTopologyChange = 0L
+    /** Carriers this node listens and dials on. Only TCP is implemented (docs/TRANSPORT_ARCHITECTURE.md). */
+    val transports: List<Transport> = listOf(TcpTransport(config.port))
     private var mcast: MulticastSocket? = null
     @Volatile var lastError: String? = null; private set
     @Volatile private var graphCache: GraphState? = null
@@ -59,7 +61,8 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
     fun start() {
         if (running) return
         running = true
-        pool.execute { serve() }
+        startedAt = System.currentTimeMillis(); lastTopologyChange = startedAt
+        transports.forEach { t -> pool.execute { serve(t) } }
         pool.execute { dialLoop() }
         if (config.discovery) { pool.execute { beaconRx() }; pool.execute { beaconTx() } }
     }
@@ -67,13 +70,15 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
     fun stop() {
         running = false
         sessions.values.forEach { it.close("node stopping") }
-        runCatching { server?.close() }; runCatching { mcast?.close() }
+        transports.forEach { runCatching { it.close() } }; runCatching { mcast?.close() }
         pool.shutdownNow()
     }
 
     fun onChange(f: () -> Unit) { listeners += f }
     fun changed() { listeners.forEach { runCatching { it() } } }
     fun setJoinState(s: String) { joinState = s; changed() }
+    /** The app is on screen (true) or in the background (false): only changes discovery pacing. */
+    fun setForeground(v: Boolean) { foreground = v; if (v) lastTopologyChange = System.currentTimeMillis() }
     fun sessionCount() = sessions.size
     fun peers(): List<Session> = sessions.values.sortedBy { it.started }
     fun block(peer: String, ms: Long) { blocked[peer] = System.currentTimeMillis() + ms }
@@ -92,6 +97,7 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
 
     fun sessionClosed(s: Session, reason: String) {
         sessions.remove(s.peerId, s)
+        lastTopologyChange = System.currentTimeMillis()
         noteError(s.peerId.take(8), "closed: $reason")
         changed()
     }
@@ -110,33 +116,29 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
 
     private fun caps() = mapOf("name" to config.displayName, "platform" to config.platform, "v" to "android-1.0")
 
-    private fun attach(socket: Socket, initiator: Boolean, address: String?) {
+    private fun attach(carrier: Duplex, initiator: Boolean, address: String?) {
         val link = try {
-            SecureLink.handshake(socket, identity, group.groupId, initiator, ownCert(), caps(), ::authorize)
-        } catch (e: Exception) { runCatching { socket.close() }; noteError(address ?: "inbound ${socket.inetAddress.hostAddress}", e.message); throw e }
+            SecureLink.handshake(carrier, identity, group.groupId, initiator, ownCert(), caps(), ::authorize)
+        } catch (e: Exception) { runCatching { carrier.close() }; noteError(address ?: "inbound ${carrier.remote}", e.message); throw e }
         val s = Session(this, link, address)
         if (sessions.putIfAbsent(s.peerId, s) != null) { noteError(s.peerId.take(8), "duplicate link dropped"); link.close(); return }
+        lastTopologyChange = System.currentTimeMillis()
         noteError(s.peerId.take(8), "linked (${if (initiator) "out" else "in"})")
         address?.let { known[it] = s.peerId; backoff.remove(it) } // inbound ports are ephemeral: never redial them
         s.start()
         changed()
     }
 
-    private fun serve() {
-        val ss = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(config.port)) }
-        server = ss
-        while (running) {
-            val sock = try { ss.accept() } catch (e: Exception) { if (running) continue else return }
-            pool.execute { runCatching { attach(sock, initiator = false, address = null) } }
-        }
+    private fun serve(t: Transport) {
+        try { t.serve { carrier -> pool.execute { runCatching { attach(carrier, initiator = false, address = null) } } } }
+        catch (e: Exception) { if (running) noteError("${t.name} listen", e.message) }
     }
 
     fun connect(address: String): Boolean {
         if (!dialing.add(address)) return false
         try {
-            val (h, p) = address.substringBeforeLast(':') to address.substringAfterLast(':').toInt()
-            val sock = Socket(); sock.connect(InetSocketAddress(h, p), 4000)
-            attach(sock, initiator = true, address = address)
+            val t = transports.firstOrNull { it.handles(address) } ?: throw IllegalArgumentException("no transport for $address")
+            attach(t.dial(address, 4000), initiator = true, address = address)
             return true
         } catch (e: Exception) { noteError(address, e.message); return false } finally { dialing.remove(address) }
     }
@@ -144,7 +146,7 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
     /** Reconnect to every known address with exponential backoff + jitter. */
     private fun dialLoop() {
         while (running) {
-            try { Thread.sleep(500) } catch (e: InterruptedException) { return }
+            try { Thread.sleep(1000) } catch (e: InterruptedException) { return }
             val now = System.currentTimeMillis()
             val connectedIds = sessions.keys
             for ((addr, pid) in known) {
@@ -166,13 +168,14 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
             s.timeToLive = 2
             while (running) {
                 for (ni in lanInterfaces()) runCatching { s.networkInterface = ni; s.send(DatagramPacket(msg, msg.size, grp, MCAST_PORT)) }
-                runCatching { Thread.sleep(2000) }.onFailure { return }
+                val wait = Pacing.beaconIntervalMs(sessions.size, System.currentTimeMillis() - lastTopologyChange, foreground)
+                runCatching { Thread.sleep(wait) }.onFailure { return }
             }
         }
     }
 
     private fun beaconRx() {
-        val s = MulticastSocket(MCAST_PORT).apply { reuseAddress = true; soTimeout = 3000 }
+        val s = MulticastSocket(MCAST_PORT).apply { reuseAddress = true; soTimeout = 10_000 }
         mcast = s
         val grp = InetSocketAddress(InetAddress.getByName(MCAST_GRP), MCAST_PORT)
         val joined = HashSet<String>()
@@ -229,5 +232,24 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
                     listOf("docker", "veth", "br-", "virbr", "tun", "tailscale", "rmnet", "dummy").none { ni.name.startsWith(it) }
             }
         }.getOrDefault(emptyList())
+    }
+}
+
+/**
+ * Discovery pacing. A beacon every 2 s is right while devices are arriving, but wasteful once
+ * the mesh is stable: each send wakes the radio. Beacons stay fast for a minute after any
+ * change (start, link up or down, app opened) and while no peer is connected, then slow down.
+ * Sync itself is not paced: events still flow immediately over open links.
+ */
+object Pacing {
+    const val FAST_MS = 2_000L
+    const val STABLE_MS = 15_000L
+    const val BACKGROUND_STABLE_MS = 30_000L
+    const val SETTLE_MS = 60_000L
+    fun beaconIntervalMs(connected: Int, msSinceChange: Long, foreground: Boolean): Long = when {
+        connected == 0 -> if (foreground) FAST_MS else 5_000L     // looking for anyone: stay discoverable
+        msSinceChange < SETTLE_MS -> FAST_MS                       // topology just changed
+        foreground -> STABLE_MS
+        else -> BACKGROUND_STABLE_MS
     }
 }

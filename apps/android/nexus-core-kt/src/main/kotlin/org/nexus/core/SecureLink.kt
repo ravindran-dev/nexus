@@ -17,14 +17,14 @@ data class PeerInfo(val nodeId: String, val publicKey: String, val caps: Map<*, 
  *   HKDF-SHA256(X25519, salt=T, info="nexus-link-v1") -> k_i2r || k_r2i
  *   frames: ChaCha20-Poly1305, nonce = 0^4 || counter_be64, carrying JSON objects.
  */
-class SecureLink private constructor(private val socket: Socket, private val inp: DataInputStream, private val out: DataOutputStream,
+class SecureLink private constructor(private val carrier: Duplex, private val inp: DataInputStream, private val out: DataOutputStream,
                                      sendKey: ByteArray, recvKey: ByteArray, val peer: PeerInfo, val initiator: Boolean) {
     private val tx = Crypto.Aead(sendKey)
     private val rx = Crypto.Aead(recvKey)
     private var txCtr = 0L
     private var rxCtr = 0L
     @Volatile var closed = false; private set
-    val remoteAddress: String get() = "${socket.inetAddress.hostAddress}:${socket.port}"
+    val remoteAddress: String get() = carrier.remote
 
     fun send(obj: Map<String, Any?>) {
         val data = Json.canonical(obj).toByteArray(Charsets.UTF_8)
@@ -40,7 +40,7 @@ class SecureLink private constructor(private val socket: Socket, private val inp
         return Json.parse(String(pt, Charsets.UTF_8)) as? Map<*, *> ?: throw HandshakeException("link message must be an object")
     }
 
-    fun close() { if (!closed) { closed = true; runCatching { socket.close() } } }
+    fun close() { if (!closed) { closed = true; runCatching { carrier.close() } } }
 
     companion object {
         const val MAX_FRAME = 512 * 1024
@@ -57,13 +57,16 @@ class SecureLink private constructor(private val socket: Socket, private val inp
             return ByteArray(n).also { inp.readFully(it) }
         }
 
-        /** Runs the handshake on a connected socket. `authorize` returns null to accept or a reason to refuse. */
         fun handshake(socket: Socket, identity: Identity, groupId: String, initiator: Boolean, cert: Any?,
+                      caps: Map<String, Any?>, authorize: (PeerInfo) -> String?): SecureLink =
+            handshake(SocketDuplex(socket), identity, groupId, initiator, cert, caps, authorize)
+
+        /** Runs the handshake on any connected carrier. `authorize` returns null to accept or a reason to refuse. */
+        fun handshake(link: Duplex, identity: Identity, groupId: String, initiator: Boolean, cert: Any?,
                       caps: Map<String, Any?>, authorize: (PeerInfo) -> String?): SecureLink {
-            socket.soTimeout = TIMEOUT_MS
-            socket.tcpNoDelay = true
-            val inp = DataInputStream(socket.getInputStream().buffered())
-            val out = DataOutputStream(socket.getOutputStream().buffered())
+            link.setReadTimeout(TIMEOUT_MS)
+            val inp = DataInputStream(link.input.buffered())
+            val out = DataOutputStream(link.output.buffered())
             val eph = Crypto.X25519Key()
             val hello = mapOf("type" to "HELLO", "protocol_version" to Envelope.PROTOCOL_VERSION, "group_id" to groupId,
                 "node_id" to identity.nodeId, "public_key" to identity.publicKeyHex, "eph" to eph.publicHex,
@@ -93,8 +96,8 @@ class SecureLink private constructor(private val socket: Socket, private val inp
             authorize(peer)?.let { throw HandshakeException("peer not authorized: $it") }
             val okm = Crypto.hkdf(eph.agree(peerEph), transcript, "nexus-link-v1".toByteArray(), 64)
             val kI2R = okm.copyOfRange(0, 32); val kR2I = okm.copyOfRange(32, 64)
-            socket.soTimeout = 0
-            return if (initiator) SecureLink(socket, inp, out, kI2R, kR2I, peer, true) else SecureLink(socket, inp, out, kR2I, kI2R, peer, false)
+            link.setReadTimeout(0)
+            return if (initiator) SecureLink(link, inp, out, kI2R, kR2I, peer, true) else SecureLink(link, inp, out, kR2I, kI2R, peer, false)
         }
     }
 }

@@ -1,43 +1,113 @@
 {
   "name": "demo_run",
-  "title": "Scripted demo run (Operation Chennai Flood)",
-  "kind": "measured - locally hosted nodes over localhost TCP (not radio)",
-  "generated_at": "2026-12-10T05:20:31+00:00",
+  "title": "Scripted demo: 4 node processes, localhost TCP (SYNTHETIC)",
+  "kind": "measured - locally hosted processes over localhost TCP (not radio)",
+  "generated_at": "2026-12-20T16:18:21+00:00",
   "environment": {
-    "platform": "Linux-6.18.44-fc-v1478-x86_64-with-glibc2.39",
+    "platform": "Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39",
     "python": "3.13.18"
   },
   "results": {
-    "peer_links_established": true,
+    "checks": [
+      {
+        "name": "all four processes up and linked",
+        "pass": true,
+        "detail": "1.1 s"
+      },
+      {
+        "name": "report reached D over 2 relays",
+        "pass": true,
+        "detail": "5 ms, hops=2"
+      },
+      {
+        "name": "duplicate suggested on A (not merged automatically)",
+        "pass": true,
+        "detail": "evidence score 1.0"
+      },
+      {
+        "name": "coordinator link propagates; both originals kept",
+        "pass": true,
+        "detail": ""
+      },
+      {
+        "name": "forged and tampered events rejected by A",
+        "pass": true,
+        "detail": "quarantined: bad_event_id, bad_signature"
+      },
+      {
+        "name": "halves diverge while partitioned",
+        "pass": true,
+        "detail": ""
+      },
+      {
+        "name": "booking made without the boat's owner stays tentative",
+        "pass": true,
+        "detail": "D sees awaiting_owner"
+      },
+      {
+        "name": "all four digests equal after reconnect",
+        "pass": true,
+        "detail": "0.13 s"
+      },
+      {
+        "name": "double booking shown as a conflict",
+        "pass": true,
+        "detail": "resource_overallocated"
+      },
+      {
+        "name": "human cancellation clears the conflict everywhere",
+        "pass": true,
+        "detail": ""
+      },
+      {
+        "name": "C's database intact while stopped",
+        "pass": true,
+        "detail": "22 events on disk, integrity and hashes pass"
+      },
+      {
+        "name": "C caught up and all replicas agree",
+        "pass": true,
+        "detail": "0.86 s"
+      }
+    ],
+    "passed": 12,
+    "total": 12,
+    "wall_s": 6.44,
     "report_to_2hop_peer_ms": 5.4,
-    "recommendation_api_ms": 40.7,
-    "partition_reconciliation_s": 0.545,
+    "partition_reconciliation_s": 0.126,
     "conflicts_surfaced": [
       "resource_overallocated"
     ],
+    "restart_catch_up_s": 0.858,
     "per_node_metrics": {
       "A": {
-        "sessions_opened": 1,
-        "events_sent": 8,
-        "events_received": 13
+        "sessions_opened": 2,
+        "events_sent": 20,
+        "events_sent_pull": 12,
+        "events_received": 14,
+        "events_sent_push": 8,
+        "rejected": 2
       },
       "B": {
-        "sessions_opened": 3,
-        "events_sent": 25,
-        "events_received": 17
+        "sessions_opened": 4,
+        "events_sent": 22,
+        "events_sent_pull": 6,
+        "events_received": 16,
+        "events_sent_push": 16
       },
       "C": {
-        "sessions_opened": 3,
-        "events_sent": 25,
-        "events_received": 17,
-        "handshake_failures": 1
+        "sessions_opened": 2,
+        "events_received": 1,
+        "events_sent": 1,
+        "events_sent_push": 1
       },
       "D": {
-        "sessions_opened": 1,
-        "events_sent": 5,
-        "events_received": 16
+        "sessions_opened": 2,
+        "events_sent": 4,
+        "events_sent_pull": 1,
+        "events_received": 15,
+        "events_sent_push": 3
       }
     }
-  },
-  "notes": "Single run of scripts/demo_scenario.py; see benchmarks/ for repeated measurements."
+  }
 }

@@ -18,10 +18,11 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
 from ..protocol.envelope import Envelope, EventType as E
 from ..security.membership import GroupConfig, Membership
+from ..security.authority import PRIVILEGED, classify
 from ..security.roles import Role, can_emit, can_set_status
 
 COORD_ROLES = {Role.INCIDENT_COORDINATOR.value, Role.ADMINISTRATOR.value}
@@ -29,15 +30,17 @@ COORD_ROLES = {Role.INCIDENT_COORDINATOR.value, Role.ADMINISTRATOR.value}
 
 @dataclass
 class Register:
-    """Causal multi-value register."""
-    heads: dict[str, Any] = field(default_factory=dict)  # event_id -> value
-    history: list[dict] = field(default_factory=list)
+    """Causal multi-value register.
 
-    def write(self, event_id: str, value: Any, refs: list[str], meta: dict) -> None:
+    Only the current heads are kept. The full history of a field is the signed event log
+    (``EventStore``) and the entity's ``timeline``; a per-write copy here was never read
+    and cost about 1.8 KB per incident (Phase 3 memory profile)."""
+    heads: dict[str, Any] = field(default_factory=dict)  # event_id -> value
+
+    def write(self, event_id: str, value: Any, refs: list[str], meta: dict | None = None) -> None:
         for r in refs:
             self.heads.pop(r, None)
         self.heads[event_id] = value
-        self.history.append(dict(meta, event_id=event_id, value=value, superseded=sorted(set(refs))))
 
     def resolve(self, chosen: str | None, refs: list[str], value: Any = None, event_id: str | None = None) -> bool:
         if chosen is not None and chosen in self.heads:
@@ -90,7 +93,13 @@ class GraphState:
         self.rejected: list[dict] = []
         self.tombstoned: set[str] = set()
         self.event_count = 0
+        self.time_anomalies: list[dict] = []
+        self._approvals: dict[str, str] = {}  # approval event id -> assignment id
         self.timeline: dict[str, list[dict]] = {}
+        # event_id -> (status, reason) for events whose author authority is in doubt; filled
+        # by reduce_events from security.authority.classify. Absent ids are "valid".
+        self.authority: dict[str, tuple[str, str]] = {}
+        self.authority_review: list[dict] = []
 
     # ------------------------------------------------------------------ helpers
     def _reject(self, env: Envelope, reason: str) -> None:
@@ -120,7 +129,7 @@ class GraphState:
             if not ok:
                 self._reject(env, why)
             return
-        ok, why = self.membership.is_valid_author(env.origin, env.seq)
+        ok, why = self.membership.is_valid_author(env.origin, env.seq, env.body["created_at"])
         if not ok:
             return self._reject(env, why)
         role = self._role(env)
@@ -128,6 +137,17 @@ class GraphState:
             return self._reject(env, "role_not_permitted")
         if env.event_id in self.tombstoned:
             return
+        auth = self.authority.get(env.event_id)
+        if auth is not None:
+            status, reason = auth
+            if status == "backdated":
+                return self._reject(env, "backdated_after_expiry")
+            # Uncertain authority: privileged effects wait for a human; reports stay visible
+            # but are marked and never count as trusted corroboration.
+            if t in PRIVILEGED or (t == E.INCIDENT_UPDATED.value and p.get("status")):
+                self.authority_review.append({"event_id": env.event_id, "type": t, "origin": env.origin,
+                                              "at": env.body["created_at"], "status": status, "reason": reason})
+                return
         handler = getattr(self, "_on_" + t.lower(), None)
         if handler:
             handler(env, p, role)
@@ -145,6 +165,7 @@ class GraphState:
             "lamport": env.lamport, "priority": env.priority,
             "status": Register(), "severity": Register(), "needs": Register(), "people_affected": Register(),
             "observations": [], "updated_at": env.body["created_at"],
+            "authority": self.authority.get(iid, ("valid",))[0],
         }
         m = self._meta(env)
         inc["status"].write(iid, "reported", [], m)
@@ -180,7 +201,7 @@ class GraphState:
             "reported_urgency": p["reported_urgency"], "source_type": p["source_type"], "stance": p["stance"],
             "detection": p.get("detection"), "evidence_ref": p.get("evidence_ref"), "origin": env.origin,
             "reporter_role": role, "created_at": env.body["created_at"], "synthetic": p.get("synthetic", False),
-            "lamport": env.lamport,
+            "lamport": env.lamport, "authority": self.authority.get(env.event_id, ("valid",))[0],
         }
         self.observations[env.event_id] = obs
         if obs["incident_id"] and obs["incident_id"] in self.incidents:
@@ -239,6 +260,20 @@ class GraphState:
             return self._reject(env, "unknown_resource")
         if env.origin != res["owner"] and role not in COORD_ROLES:
             return self._reject(env, "resource_update_not_owner")
+        if env.origin == res["owner"] and env.event_id in self.authority:
+            # An owner whose authority is uncertain cannot confirm an assignment.
+            if any(r in self._approvals for r in env.refs):
+                self.authority_review.append({"event_id": env.event_id, "type": "OWNER_ACK", "origin": env.origin,
+                                              "at": env.body["created_at"], "status": self.authority[env.event_id][0],
+                                              "reason": self.authority[env.event_id][1]})
+        elif env.origin == res["owner"]:
+            # The device that controls the resource acknowledges an approval by referencing it.
+            for r in env.refs:
+                aid = self._approvals.get(r)
+                a = self.assignments.get(aid) if aid else None
+                if a and a.get("resource_id") == res["id"] and a.get("owner_ack") is None:
+                    a["owner_ack"] = {"event_id": env.event_id, "at": env.body["created_at"], "note": p.get("note", "")}
+                    self._tl(a["incident_id"], env, f"Resource owner accepted assignment {aid}")
         m = self._meta(env)
         changed = []
         for f in ("available", "capacity", "location"):
@@ -278,6 +313,7 @@ class GraphState:
             a.setdefault("duplicate_approvals", []).append(env.event_id)
             return
         a.update(incident_id=p["incident_id"], resource_id=p["resource_id"], units=p["units"])
+        self._approvals[env.event_id] = p["assignment_id"]
         a["approval"] = {"event_id": env.event_id, "by": env.origin, "at": env.body["created_at"], "note": p["note"],
                          "refs": list(env.refs), "lamport": env.lamport}
         if a["cancellation"] is None:
@@ -291,7 +327,8 @@ class GraphState:
         a = self.assignments.get(p["assignment_id"])
         if a is None:
             return self._reject(env, "unknown_assignment")
-        a["cancellation"] = {"event_id": env.event_id, "by": env.origin, "reason": p["reason"], "at": env.body["created_at"]}
+        a["cancellation"] = {"event_id": env.event_id, "by": env.origin, "reason": p["reason"], "at": env.body["created_at"],
+                             "refs": list(env.refs)}
         a["state"] = "cancelled"
         if a.get("incident_id"):
             self._tl(a["incident_id"], env, f"Assignment cancelled: {p['reason']}")
@@ -330,7 +367,21 @@ class GraphState:
 
     # ------------------------------------------------------------------ derived
     def active_assignments(self) -> list[dict]:
-        return [a for a in self.assignments.values() if a["state"] == "approved"]
+        """Approved bookings that still hold their resource (not cancelled, not completed)."""
+        return [a for a in self.assignments.values() if a["state"] == "approved" and not self._completed(a)]
+
+    def _owner_confirmed(self, a: dict) -> bool:
+        res = self.resources.get(a.get("resource_id", ""))
+        return bool(a.get("owner_ack")) or (res is not None and a["approval"] is not None and a["approval"]["by"] == res["owner"])
+
+    def _completed(self, a: dict) -> bool:
+        """A booking is complete when its owner had confirmed it and an authorised member has
+        since marked the incident resolved (the explicit, signed end of the job). Completion
+        releases the resource's capacity; nothing completes without both human actions."""
+        if a["state"] != "approved" or a["approval"] is None or not self._owner_confirmed(a):
+            return False
+        inc = self.incidents.get(a.get("incident_id", ""))
+        return inc is not None and not inc["status"].conflicted and inc["status"].value == "resolved"
 
     def conflicts(self) -> list[dict]:
         """All open conflicts requiring human review (never silently resolved)."""
@@ -374,6 +425,14 @@ class GraphState:
             cap = res["capacity"].value if res else None
             units = sum(a["units"] for a in assigns)
             incidents = {a["incident_id"] for a in assigns}
+            if cap is not None and units > cap and len(incidents) == 1:
+                ids = {a["approval"]["event_id"] for a in assigns}
+                key = f"assignment_exceeds_capacity:{rid}"
+                if unresolved(key, ids):
+                    out.append({"key": key, "kind": "assignment_exceeds_capacity", "subject": rid,
+                                "title": res["name"] if res else rid, "capacity": cap, "approved_units": units,
+                                "heads": [{"event_id": a["approval"]["event_id"], "assignment_id": a["id"],
+                                           "incident_id": a["incident_id"], "units": a["units"], "by": a["approval"]["by"]} for a in assigns]})
             if cap is not None and units > cap and len(incidents) > 1:
                 ids = {a["approval"]["event_id"] for a in assigns}
                 key = f"resource_overallocated:{rid}"
@@ -383,6 +442,32 @@ class GraphState:
                                 "concurrent": self._concurrent(assigns),
                                 "heads": [{"event_id": a["approval"]["event_id"], "assignment_id": a["id"],
                                            "incident_id": a["incident_id"], "units": a["units"], "by": a["approval"]["by"]} for a in assigns]})
+        # A cancellation made without knowing the owner had already accepted: the crew may be
+        # under way. Someone has to make sure they are told; never resolved automatically.
+        for aid, a in self.assignments.items():
+            ack, cx = a.get("owner_ack"), a.get("cancellation")
+            if ack and cx and ack["event_id"] not in cx.get("refs", []):
+                key = f"cancel_after_owner_accept:{aid}"
+                if unresolved(key, {ack["event_id"], cx["event_id"]}):
+                    inc = self.incidents.get(a.get("incident_id", ""))
+                    out.append({"key": key, "kind": "cancel_after_owner_accept", "subject": a.get("incident_id"),
+                                "title": inc["title"] if inc else aid, "resource_id": a.get("resource_id"),
+                                "heads": [{"event_id": ack["event_id"], "assignment_id": aid, "by": self.resources.get(
+                                    a.get("resource_id", ""), {}).get("owner"), "value": "accepted"},
+                                          {"event_id": cx["event_id"], "assignment_id": aid, "by": cx["by"], "value": "cancelled"}]})
+        # Approvals a coordinator should look at again: unknown resource, or a type the
+        # incident never asked for (e.g. a boat sent to a medical need).
+        for a in self.active_assignments():
+            res, inc = self.resources.get(a["resource_id"]), self.incidents.get(a["incident_id"])
+            needed = {n["resource_type"] for n in ((inc["needs"].value if inc else None) or [])}
+            kind = "unknown_resource" if res is None else (
+                "incompatible_resource_type" if needed and res["type"] not in needed else None)
+            if kind:
+                key = f"{kind}:{a['id']}"
+                if unresolved(key, {a["approval"]["event_id"]}):
+                    out.append({"key": key, "kind": kind, "subject": a["incident_id"], "title": inc["title"] if inc else a["incident_id"],
+                                "resource_id": a["resource_id"], "needed_types": sorted(needed),
+                                "heads": [{"event_id": a["approval"]["event_id"], "assignment_id": a["id"], "by": a["approval"]["by"]}]})
         # Duplicate coverage of the same incident need (e.g. two partitions each sent a boat).
         by_inc: dict[tuple[str, str], list[dict]] = {}
         for a in self.active_assignments():
@@ -408,6 +493,49 @@ class GraphState:
                                            "resource_id": a["resource_id"], "units": a["units"], "by": a["approval"]["by"]} for a in assigns]})
         return out
 
+    def assignment_view(self, conflicts: list[dict]) -> dict[str, dict]:
+        """Assignments with an explicit ``confirmation``, so no screen can show a contested or
+        unacknowledged approval as settled:
+
+        * ``proposed``        - no coordinator approval yet
+        * ``cancelled``       - cancelled by a coordinator
+        * ``contested``       - part of an open conflict (double allocation, over capacity,
+                                wrong type, unknown resource); a human must resolve it
+        * ``awaiting_owner``  - approved, but the device that controls the resource has not
+                                accepted it yet (it may be out of range, or already busy)
+        * ``confirmed``       - approved, uncontested, and accepted by the resource owner
+                                (or approved by the owner itself)
+        * ``completed``       - confirmed, and the incident has since been marked resolved;
+                                the resource is free again
+        """
+        contested: dict[str, list[str]] = {}
+        for c in conflicts:
+            for h in c.get("heads", []):
+                if h.get("assignment_id"):
+                    contested.setdefault(h["assignment_id"], []).append(c["key"])
+        out = {}
+        for aid, a in self.assignments.items():
+            d = dict(a)
+            res = self.resources.get(a.get("resource_id", ""))
+            owner = res["owner"] if res else None
+            if a["state"] == "cancelled":
+                conf = "cancelled"
+            elif self._completed(a):
+                conf = "completed"
+            elif a["approval"] is None:
+                conf = "proposed"
+            elif aid in contested:
+                conf = "contested"
+            elif self._owner_confirmed(a):
+                conf = "confirmed"
+            else:
+                conf = "awaiting_owner"
+            d["confirmation"] = conf
+            d["contested_by"] = sorted(contested.get(aid, []))
+            d["resource_owner"] = owner
+            out[aid] = d
+        return out
+
     @staticmethod
     def _concurrent(assigns: list[dict]) -> bool:
         """True if at least one pair of approvals was made without knowledge of the other."""
@@ -429,43 +557,136 @@ class GraphState:
         return out
 
     # ------------------------------------------------------------------ export
-    def to_dict(self) -> dict:
-        def reg(r: Register) -> dict:
-            return {"value": r.value, "conflicted": r.conflicted, "values": r.values, "heads": sorted(r.heads)}
+    @staticmethod
+    def _reg_view(r: Register) -> dict:
+        return {"value": r.value, "conflicted": r.conflicted, "values": r.values, "heads": sorted(r.heads)}
 
-        incidents = {}
-        for iid, inc in self.incidents.items():
-            d = {k: v for k, v in inc.items() if not isinstance(v, Register)}
-            for f in ("status", "severity", "needs", "people_affected"):
-                d[f] = reg(inc[f])
-            incidents[iid] = d
-        resources = {}
-        for rid, res in self.resources.items():
-            d = {k: v for k, v in res.items() if not isinstance(v, Register)}
-            for f in ("available", "capacity", "location"):
-                d[f] = reg(res[f])
-            resources[rid] = d
-        roads = {sid: {"segment_id": sid, "status": reg(s["status"]), "reports": s["reports"],
-                       "updated_at": s.get("updated_at")} for sid, s in self.roads.items()}
+    @classmethod
+    def _incident_view(cls, inc: dict) -> dict:
+        d = {k: v for k, v in inc.items() if not isinstance(v, Register)}
+        for f in ("status", "severity", "needs", "people_affected"):
+            d[f] = cls._reg_view(inc[f])
+        return d
+
+    @classmethod
+    def _resource_view(cls, res: dict) -> dict:
+        d = {k: v for k, v in res.items() if not isinstance(v, Register)}
+        for f in ("available", "capacity", "location"):
+            d[f] = cls._reg_view(res[f])
+        return d
+
+    @classmethod
+    def _road_view(cls, sid: str, s: dict) -> dict:
+        return {"segment_id": sid, "status": cls._reg_view(s["status"]), "reports": s["reports"],
+                "updated_at": s.get("updated_at")}
+
+    def _parts(self, lazy: bool) -> dict:
+        """The exported state. With ``lazy`` the three large maps are _LazyMap views that
+        build one entry at a time (used by ``state_digest``)."""
+        def m(src: dict, fn):
+            view = _LazyMap(src, fn)
+            return view if lazy else {k: fn(k, v) for k, v in src.items()}
+        conflicts = self.conflicts()
         return {
-            "incidents": incidents, "observations": self.observations, "links": self.links,
-            "resources": resources, "roads": roads, "assignments": self.assignments,
-            "conflicts": self.conflicts(), "alerts": self.alerts, "members": self.membership.members(),
+            "incidents": m(self.incidents, lambda k, v: self._incident_view(v)), "observations": self.observations,
+            "links": self.links, "resources": m(self.resources, lambda k, v: self._resource_view(v)),
+            "roads": m(self.roads, self._road_view), "assignments": self.assignment_view(conflicts),
+            "conflicts": conflicts, "alerts": self.alerts, "members": self.membership.members(),
             "capabilities": self.capabilities, "rejected": self.rejected, "event_count": self.event_count,
+            "time_anomalies": self.time_anomalies, "authority_review": self.authority_review,
         }
+
+    def to_dict(self) -> dict:
+        return self._parts(lazy=False)
 
 
 def reduce_events(group: GroupConfig, events: list[Envelope]) -> GraphState:
+    return reduce_stream(group, events, sorted(events, key=lambda e: (e.lamport, e.event_id)))
+
+
+def reduce_stream(group: GroupConfig, meta: list, ordered: Iterable[Envelope]) -> GraphState:
+    """Fold events without holding them all in memory.
+
+    ``meta`` is every event in the set, as objects with event_id, origin, seq, lamport,
+    event_type, created_at, refs (and payload for membership events): full Envelopes or
+    the light ``storage.store.EventMeta`` rows. ``ordered`` yields the same events as full
+    Envelopes in (lamport, event_id) order, for example page by page from the store.
+    Events ``ordered`` yields that are not in ``meta`` are skipped, so a page read after a
+    concurrent insert cannot apply an event the authority pass did not see."""
     st = GraphState(group)
-    for env in sorted(events, key=lambda e: (e.lamport, e.event_id)):
-        st.apply(env)
+    st.authority = classify(group, meta)
+    ids = {e.event_id for e in meta}
+    for env in ordered:
+        if env.event_id in ids:
+            st.apply(env)
+    st.time_anomalies = timestamp_anomalies(meta)
     return st
 
 
+def timestamp_anomalies(events: list[Envelope], skew_ms: int = 300_000) -> list[dict]:
+    """Events whose signed ``created_at`` runs backwards against the same author's earlier
+    events (by ``author_seq``). An honest device's sequence numbers and clock both move
+    forward, so a large regression suggests a backdated event, for example one signed after
+    its certificate expired. This is detection for a human to review, not proof: timestamps
+    are claimed by the author and cannot be verified on a disconnected network. Depends only
+    on the event set, so every replica holding the same events reports the same list."""
+    by_origin: dict[str, list[Envelope]] = {}
+    for env in events:
+        if env.event_type not in (E.MEMBERSHIP_GRANTED.value, E.MEMBERSHIP_REVOKED.value):
+            by_origin.setdefault(env.origin, []).append(env)
+    out = []
+    for origin, envs in sorted(by_origin.items()):
+        latest = None
+        for env in sorted(envs, key=lambda e: e.seq):
+            t = env.created_at
+            if latest is not None and t < latest[0] - skew_ms:
+                out.append({"event_id": env.event_id, "origin": origin, "author_seq": env.seq, "created_at": t,
+                            "earlier_event_id": latest[1], "earlier_created_at": latest[0],
+                            "regression_ms": latest[0] - t})
+            if latest is None or t > latest[0]:
+                latest = (t, env.event_id)
+    return out
+
+
+class _LazyMap:
+    """A read-only map whose values are built on demand by ``fn(key, value)``."""
+    __slots__ = ("src", "fn")
+
+    def __init__(self, src: dict, fn):
+        self.src, self.fn = src, fn
+
+
+def _json_default(o):
+    return sorted(o) if isinstance(o, set) else str(o)
+
+
+def _hash_json(h, obj, depth: int) -> None:
+    """Feed ``json.dumps(obj, sort_keys=True, default=_json_default)`` into ``h`` without
+    building the whole string: dicts down to ``depth`` levels are written key by key with
+    json's default separators, so the bytes are identical to a single dumps call."""
+    if isinstance(obj, _LazyMap) or (depth > 0 and isinstance(obj, dict)):
+        items = obj.src if isinstance(obj, _LazyMap) else obj
+        h.update(b"{")
+        for i, k in enumerate(sorted(items)):
+            if i:
+                h.update(b", ")
+            h.update(json.dumps(k).encode() + b": ")
+            v = obj.fn(k, items[k]) if isinstance(obj, _LazyMap) else items[k]
+            _hash_json(h, v, depth - 1)
+        h.update(b"}")
+    else:
+        h.update(json.dumps(obj, sort_keys=True, default=_json_default).encode())
+
+
 def state_digest(state: GraphState) -> str:
-    """Hash of the derived state - equal digests mean replicas converged."""
-    d = state.to_dict()
-    for inc in d["incidents"].values():
-        inc.pop("priority", None)
-    blob = json.dumps(d, sort_keys=True, default=lambda o: sorted(o) if isinstance(o, set) else str(o))
-    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+    """Hash of the derived state - equal digests mean replicas converged.
+
+    Same value as hashing ``json.dumps(state.to_dict(), sort_keys=True)`` with each
+    incident's ``priority`` removed, but streamed one entity at a time: the full export
+    and its JSON text are never in memory at once (Phase 3 memory work)."""
+    parts = state._parts(lazy=True)
+    inc = parts["incidents"]
+    parts["incidents"] = _LazyMap(inc.src, lambda k, v: {f: x for f, x in inc.fn(k, v).items() if f != "priority"})
+    h = hashlib.sha256()
+    _hash_json(h, parts, depth=2)
+    return h.hexdigest()[:16]

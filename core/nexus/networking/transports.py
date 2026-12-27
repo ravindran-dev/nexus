@@ -303,3 +303,8 @@ class MemoryTransport(Transport):
 
         asyncio.create_task(accept())
         return await self._secure(a.reader, a, initiator=True)
+
+    async def stop(self) -> None:
+        # A stopped (crashed) node must not stay reachable in the simulation.
+        if self.network.listeners.get(self.node.node_id) is self:
+            del self.network.listeners[self.node.node_id]
