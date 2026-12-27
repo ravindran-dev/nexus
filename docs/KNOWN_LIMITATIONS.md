@@ -37,10 +37,15 @@ certified, and must not be relied on as the only means of emergency coordination
 - **Hop limit 8** for ordinary events (16 for membership). In a line of more than 9
   devices, reports do not reach the far end until devices move. This is tested in
   `test_distributed_faults.py::test_hop_limit_bounds_relay_in_a_16_node_chain`.
-- **Transport:** Wi-Fi LAN or phone hotspot only (TCP plus UDP multicast discovery). No
-  Wi-Fi Direct, Bluetooth, Wi-Fi Aware, Nearby Connections or LoRa. Without a router or hotspot, phones
-  cannot connect at all. Since Phase 3 both nodes have a carrier-independent `Transport`
-  interface, so a new radio needs only an adapter (TRANSPORT_ARCHITECTURE.md). None has been written.
+- **Transport:** Wi-Fi LAN or phone hotspot (TCP plus UDP multicast discovery). Bluetooth between
+  paired phones is **built, not yet tested between real phones**, so do not count on it. No
+  Wi-Fi Direct, Wi-Fi Aware, Nearby Connections or LoRa (TRANSPORT_ARCHITECTURE.md).
+- **Bluetooth limits, known from the design:** phones only (laptops need Wi-Fi or a hotspot); each
+  pair of phones must be paired by hand beforehand; a new phone still joins through the laptop's
+  network; a link stays on Bluetooth even when Wi-Fi comes back, until it drops.
+- **Bluetooth on a very slow link:** a phone with 200 or more waiting reports may never catch up
+  below roughly 125 kbit/s, because the session gives up after 12 s without a complete message and
+  a full batch is about 184 KB. Seen in a pipe test at 10 KB/s; at 25 KB/s all reports arrived.
 - **Multi-hop is store-and-forward, not routing.** A report crosses between two networks only
   if a device moves between them or is in both. Nothing guarantees delivery without such a
   path, and the author's device knows only what its direct peers acknowledge.
@@ -96,7 +101,7 @@ certified, and must not be relied on as the only means of emergency coordination
 - **Licenses.** The code is MIT (`LICENSE`). The bundled Velachery road data is from
   OpenStreetMap contributors under the ODbL 1.0. MicroDet weights (GPL-3.0) are not bundled.
 - Not tested on physical devices; see PHYSICAL_DEVICE_TEST_PLAN.md, status NOT RUN for
-  every configuration A–F. Battery drain, radio range, Doze and vendor battery managers are
+  every configuration A–F. A short first test is PHONE-TEST-30-MIN.md, also NOT RUN. Battery drain, radio range, Doze and vendor battery managers are
   all unmeasured.
 - No accessibility audit of the Android app. The dashboard has keyboard navigation,
   labelled map markers and contrast-checked colours, but was not tested with a screen

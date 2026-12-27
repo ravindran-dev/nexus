@@ -71,8 +71,10 @@ event into its old validity window, and NEXUS cannot tell. What it does:
 
 ## Not defended
 
-- Physical-layer jamming, radio range and battery exhaustion. These are untested; there is
-  no radio transport other than Wi-Fi LAN or hotspot.
+- Physical-layer jamming, radio range and battery exhaustion. These are untested.
+  Radio transports are Wi-Fi LAN or hotspot, and Bluetooth between paired phones (built, not yet
+  tested between real phones). Pairing is not trusted: a paired phone passes the same handshake
+  and membership check, and is refused if it is not enrolled.
 - Metadata privacy: node ids and timing are visible to peers.
 - A key extracted from a device: keys are PKCS8 files, encrypted only if
   `NEXUS_KEY_PASSPHRASE` is set. The Android app does not use the hardware keystore.
