@@ -122,4 +122,21 @@ class SessionTest {
         CompletableFuture.runAsync { s.start() }
         waitFor("the end of the session", 20_000) { s.closed && node.linkErrors.any { "peer timed out" in it } }
     }
+
+    /** Acknowledgements for a peer that sends and never reads must not pile up. */
+    @Test fun acknowledgementsForAPeerThatNeverReadsStayFew() {
+        val node = node(admin)
+        val own = (1..5_600).map { node.create("INCIDENT_CREATED", Payloads.incident("flooding", "Own $it (SYNTHETIC)", "", Loc(12.97, 80.22, 15, "gps"), 3, null, emptyList())).wire() }
+        val (mine, hostile, _) = link(node.identity, Identity.generate(), capacity = 2048)
+        val s = Session(node, mine, null).also { sessions += it }
+        CompletableFuture.runAsync { s.start() }
+        val batch = List(200) { own[0] }
+        repeat(100) { hostile.send(mapOf("t" to "SYNC_RESPONSE", "events" to batch)) }
+        waitFor("20 000 duplicates") { s.eventsIn == 20_000 }
+        assertTrue(s.waitingAcks <= 1, "one report sent 20 000 times is acknowledged once, not ${s.waitingAcks} times")
+        assertTrue(!s.closed)
+        runCatching { for (events in own.chunked(200)) hostile.send(mapOf("t" to "SYNC_RESPONSE", "events" to events)) }
+        waitFor("the end of the session") { s.closed && node.linkErrors.any { "peer does not read" in it } }
+        assertTrue(s.waitingAcks <= Session.ACKS_MAX + Session.BATCH * 2)
+    }
 }

@@ -1,6 +1,5 @@
 package org.nexus.core
 
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
@@ -24,7 +23,8 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
     private val window = SendWindow()                                   // events on their way to the peer
     private val fresh = ArrayDeque<Event>()                             // writer only: new events, most urgent first
     private val backlog = ArrayDeque<Event>()                           // writer only: what the peer's summary lacks
-    private val acks = ConcurrentLinkedQueue<String>()                  // received and stored, not acknowledged yet
+    private val acks = LinkedHashSet<String>()                          // received and stored, not acknowledged yet (guarded by itself)
+    internal val waitingAcks: Int get() = synchronized(acks) { acks.size }
     private val work = Semaphore(0)                                     // wakes the writer
     private val known = object : LinkedHashMap<String, Boolean>() {     // ids the peer holds (bounded)
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Boolean>) = size > KNOWN_MAX
@@ -84,7 +84,7 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
                 "display_name" to node.config.displayName, "events" to node.log.count().toLong(), "peers" to node.sessionCount().toLong())))
             return true
         }
-        val ids = generateSequence { acks.poll() }.take(BATCH).toList()
+        val ids = synchronized(acks) { acks.take(BATCH).also { acks.removeAll(it.toSet()) } }
         if (ids.isNotEmpty()) { send(mapOf("t" to "ACK", "ids" to ids)); return true }
         if (ask) { ask = false; send(mapOf("t" to "SYNC_REQUEST", "summary" to node.log.summary())); return true }
         val events = nextEvents()
@@ -183,7 +183,8 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
             if (r.startsWith("rejected")) invalid++
         }
         if (events.size >= BATCH) ask = true
-        acks.addAll(stored)
+        // An honest sender stops long before this: it has at most a few hundred events on their way.
+        if (synchronized(acks) { acks.addAll(stored); acks.size } > ACKS_MAX) { close("peer does not read"); return }
         markKnown(stored)   // the peer holds what it sent; this also wakes the writer
     }
 
@@ -195,6 +196,7 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
         const val BYE_MS = 500L
         /** The largest message (512 KiB) needs 105 s at 5 KB/s. */
         const val MESSAGE_MAX_NS = 120_000_000_000L
+        const val ACKS_MAX = 5000           // acknowledgements waiting for one peer (bounded memory)
         const val PUSH_MAX = 5000           // new events waiting for one peer (bounded memory)
         const val KNOWN_MAX = 200_000
     }
