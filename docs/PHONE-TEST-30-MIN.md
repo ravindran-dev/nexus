@@ -1,28 +1,74 @@
 # Phone test in 30 minutes
 
-**Status: NOT RUN.** You need a Moto G34, an iQOO, a Samsung, one laptop and a way to join them (a
-router, or the Samsung's hotspot). Use made-up reports only and write "TEST" in every title. Never
-fill in a result you did not see.
+**Status: NOT RUN.** You need a Moto G34, an iQOO, a Samsung, one laptop and a way to join them. Use
+made-up reports only and write "TEST" in every title. Never fill in a result you did not see.
 
-## Before (not part of the 30 minutes)
+**Use the Samsung's hotspot, not the college Wi-Fi.** Many college and guest networks keep devices apart
+from each other or ask for a login page. Then the phones cannot see the laptop, and nothing in NEXUS
+can change that. A router of your own is fine too. Mobile data can stay off; if the Samsung refuses to
+open a hotspot without it, leave it on. NEXUS itself needs no internet.
 
-- Laptop: `nexus` installed (README). The firewall lets in TCP 47800 and UDP 47700.
-- App: the `nexus-debug-apk` file from the GitHub Actions run of the commit you test. Put it on each phone,
-  open it and allow the installation. Remove an older NEXUS first.
+## Before (allow an hour, one day earlier)
+
+### 1. Get the app file (APK)
+
+GitHub builds it. It exists only after the version you want to test was pushed and its **android-app** job is green.
+
+1. On the laptop, sign in to github.com. Without an account the file cannot be downloaded.
+2. Open the repository, then **Actions**, then the newest **CI** run of the branch you test. Write down the
+   commit (7 characters) for the results table.
+3. If **android-app** is still yellow, wait. If it is red, there is no file: send the team the red lines.
+4. On the run's summary page scroll down to **Artifacts** and click **nexus-debug-apk**. It is kept for 90 days by default.
+5. You get a **zip**. Unpack it. The file inside that ends in `.apk` is the app. A phone cannot install the zip.
+
+### 2. Put it on each phone
+
+1. Copy the `.apk` to the phone with a USB cable (choose *File transfer* on the phone) into **Downloads**.
+2. Remove an older NEXUS first. An APK from another CI run may otherwise be refused with "App not installed".
+   Removing it deletes the test reports on that phone, and it has to join again.
+3. Open the file in the phone's file manager. Android may ask you to allow this file manager to install apps. Allow it.
+
+If the phone refuses, the names below may differ a little between versions:
+
+- **Google Play Protect** may warn, because it does not know the app. Tap *More details*, then *Install anyway*, if
+  it is offered. It may ask for a scan, which needs internet, or for your PIN. Leave Play Protect itself switched on.
+- **Samsung Auto Blocker** may stop every app that is not from a store. Settings > *Security and privacy* > *Auto
+  Blocker* > off. Install NEXUS, then switch it **on** again.
+- Do this only for the file you downloaded yourself in part 1, never for one that arrived in a chat.
+- Still refused: try another phone, write down the exact message and go on with the phones that work.
+
+### 3. Prepare the laptop
+
+`nexus` is installed (README). A firewall may have to let in TCP 47800 (reports) and UDP 47700 (finding each other).
+These commands were written from the manuals and not tried on every system:
+
+| System | Before the test | After the test |
+| --- | --- | --- |
+| Fedora | `sudo firewall-cmd --add-port=47800/tcp --add-port=47700/udp` | gone after a restart, or `sudo firewall-cmd --reload` |
+| Ubuntu | `sudo ufw status`; if it says *active*: `sudo ufw allow 47800/tcp` and `sudo ufw allow 47700/udp` | `sudo ufw delete allow 47800/tcp` and `sudo ufw delete allow 47700/udp` |
+| Arch | Has no firewall unless you set one up. With firewalld use the Fedora line, with ufw the Ubuntu line | as there |
+| Windows | PowerShell **as administrator**: `New-NetFirewallRule -DisplayName "NEXUS TCP" -Direction Inbound -Protocol TCP -LocalPort 47800 -Action Allow` and `New-NetFirewallRule -DisplayName "NEXUS UDP" -Direction Inbound -Protocol UDP -LocalPort 47700 -Action Allow` | `Remove-NetFirewallRule -DisplayName "NEXUS TCP"` and the same with `"NEXUS UDP"` |
+
+NEXUS was developed and tested on Linux. If you can choose, use a Linux laptop.
+
+### 4. Prepare the phones
+
 - Pair **Moto with iQOO** and **Moto with Samsung** in Android's Bluetooth settings. Do not pair iQOO with Samsung.
 - Charge all phones. Set NEXUS to "Unrestricted" (or similar) under Settings > Apps > NEXUS > Battery.
 
 ## Steps
 
-**Part 1: join (8 min).** All phones and the laptop on the same Wi-Fi or hotspot, mobile data off.
+**Part 1: join (8 min).** Samsung: hotspot on. Laptop, Moto and iQOO: join it.
 
 1. Laptop: `nexus up --name "Laptop TEST" --group "Phone test"`, open http://127.0.0.1:8080, page **Devices**.
 2. Each phone: open NEXUS, type a name, *Scan join QR code*. Laptop: compare the fingerprint, choose *rescue volunteer*, **Approve**.
+   If the laptop does not see the phone within 2 minutes: are both on the hotspot? Did you open the firewall? The QR code holds the
+   laptop's address, so reload the laptop's **Devices** page after it joined the hotspot and scan again. Still nothing: write FAIL and the message.
 
 **Part 2: Wi-Fi (6 min).**
 
 3. Moto: **Map** > **Report**, tap the map, title "TEST 1", *Sign & send report*. Look at the laptop and the other phones.
-4. iQOO: Wi-Fi off. Send "TEST 2". Wait 1 minute, Wi-Fi on. Time until the laptop shows it.
+4. iQOO: Wi-Fi off, Bluetooth in NEXUS still off. Send "TEST 2". Wait 1 minute, Wi-Fi on. Time until the laptop shows it.
 
 **Part 3: Bluetooth only (13 min).** Wait until every phone shows the same reports. Then switch
 Wi-Fi and the hotspot off on **all three phones**. The top right of NEXUS must say "No devices".
@@ -38,6 +84,10 @@ Wi-Fi and the hotspot off on **all three phones**. The top right of NEXUS must s
 **Part 4: both together (3 min).**
 
 11. Wi-Fi on for all phones. Wait 1 minute. The number at the top right counts each device once, and the laptop has all four reports once.
+
+**Reading "waiting to be acknowledged"** (page **Devices**, on the Map "waiting to send"): it counts your own reports that no
+other device has confirmed yet. If a link breaks just after a report arrived, the number can stay up until the two
+devices meet again. Then it goes down within a few seconds by itself. The report is not lost.
 
 ## Results
 
