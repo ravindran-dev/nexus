@@ -43,9 +43,13 @@ certified, and must not be relied on as the only means of emergency coordination
 - **Bluetooth limits, known from the design:** phones only (laptops need Wi-Fi or a hotspot); each
   pair of phones must be paired by hand beforehand; a new phone still joins through the laptop's
   network; a link stays on Bluetooth even when Wi-Fi comes back, until it drops.
-- **Bluetooth on a very slow link:** a phone with 200 or more waiting reports may never catch up
-  below roughly 125 kbit/s, because the session gives up after 12 s without a complete message and
-  a full batch is about 184 KB. Seen in a pipe test at 10 KB/s; at 25 KB/s all reports arrived.
+- **Slow links:** 450 waiting reports need about 45 s at 10 KB/s and 90 s at 5 KB/s, in tests over
+  a slowed local connection, not over a radio. When the device with the backlog still runs the
+  version before the byte limit (28 December 2026), it takes about 80 s and 5 minutes. Two such
+  devices got nothing across in 100 s at 10 KB/s (PROTOCOL_SPECIFICATION.md, section 7).
+- **"Not sent yet" can count too many:** when a link breaks after a report arrived but before the
+  acknowledgement came back, the author's phone keeps counting that report as not sent. The
+  report itself is not lost.
 - **Multi-hop is store-and-forward, not routing.** A report crosses between two networks only
   if a device moves between them or is in both. Nothing guarantees delivery without such a
   path, and the author's device knows only what its direct peers acknowledge.

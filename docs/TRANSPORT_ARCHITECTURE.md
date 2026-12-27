@@ -93,9 +93,9 @@ physically carries it across (a "data mule") or when a device is in two networks
 
 ## 5. What was not changed
 
-The protocol, frame format, handshake, heartbeats, sync session and the Python transport API are
-unchanged, also with Bluetooth. The Kotlin change is internal: the wire bytes are identical, and
-the live interop test proves it for TCP.
+The protocol, frame format, handshake and the Python transport API are unchanged, also with
+Bluetooth. The sync session sends the same messages as before, but limits them by bytes so that slow
+links work (PROTOCOL_SPECIFICATION.md, section 7). The live interop test covers TCP.
 
 ## 6. Bluetooth between paired phones
 
@@ -151,11 +151,9 @@ Bluetooth off, or listening failed (tried again every 5 s). Wi-Fi is not affecte
 - Phone to phone only. The Python node has no Bluetooth, so laptops still need an IP network.
 - A new phone still joins through the administrator's laptop on Wi-Fi or a hotspot. Bluetooth
   helps phones that are already approved.
-- Very slow links: the session gives up when no complete message arrives for 12 s, and a full
-  batch of 200 reports is about 184 KB. In a pipe test with 400 waiting reports, everything
-  arrived at 25 KB/s and **nothing** at 10 KB/s, because the same batch was started again and again. A phone
-  with a long backlog at the edge of range may therefore not catch up until it comes closer.
-  Smaller batches on slow links would fix it; that changes the sync session and is not done.
+- Slow links: messages get shorter on a slow link, so a long backlog arrives in pieces that are
+  kept when the link breaks. Tested over in-memory pipes at 10 and 5 KB/s with several cuts
+  (`RfcommTest`), not over a radio.
 - Battery use, range, speed, behaviour with the screen off, and how many phones can be linked at
   once are not measured.
 

@@ -119,11 +119,17 @@ Link messages: `HELLO`, `AUTH`, `PEER_STATUS`, `HEARTBEAT`, `SYNC_REQUEST`,
 - On connect, each side sends `SYNC_REQUEST {summary}`. The other side answers with
   `SYNC_RESPONSE {events}` containing what the requester lacks. Membership events go
   first, then events by priority, highest first.
-- Batches hold at most 200 events or 256 KiB.
+- Batches hold at most 200 events or 256 KiB. The sender also limits the bytes in flight, sent
+  but not acknowledged, to what the link carries in a few seconds (`sync/window.py`,
+  `SendWindow.kt`): two messages of 16 KiB at first, more while acknowledgements return within
+  2 s, fewer when they take over 5 s or do not come within 10 s; between two of 8 KiB and two of
+  256 KiB. This is the sender's choice alone. The messages are the same as before, so older
+  nodes need no change.
 - Push: newly accepted events are queued per peer (bounded, 5 000). If the queue
   overflows, events are dropped from the queue and anti-entropy recovers them.
 - `HEARTBEAT` every 3 s (±20% jitter) carries the summary, so any loss is repaired. A
-  peer is dropped after 12 s of silence.
+  peer is dropped after 12 s of silence. Arriving bytes of an unfinished message are not
+  silence, for up to 120 s per message.
 - Inbound rate limit per peer: token bucket, 200 events/s, burst 600. A link is closed
   after 20 invalid events.
 
