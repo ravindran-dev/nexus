@@ -9,7 +9,7 @@ been run.
 
 | # | Blocker | Owner | How to clear |
 | --- | --- | --- | --- |
-| B1 | No license file | Repository owner | Choose a license (an owner decision, not made here). Check dependency licences (OR-Tools Apache-2.0, OSM data ODbL attribution). MicroDet weights are GPL-3.0 and are not bundled. |
+| ~~B1~~ | Cleared: MIT license file added | | Map data stays under ODbL 1.0; MicroDet weights are GPL-3.0 and are not bundled |
 | B2 | The Android app has **never run on a device or emulator**. Since Phase 3 it has 5 workflow tests (Robolectric, and the same tests as instrumented tests) and a test-ready debug APK | Engineering | ANDROID_DEVICE_TEST_GUIDE.md: launch checklist L1–L13 on at least two Android versions |
 | B3 | No physical mesh test: configurations A–F all NOT RUN | Engineering + field team | PHYSICAL_DEVICE_TEST_PLAN.md with `scripts/device_harness.py` |
 | ~~B4~~ | Cleared in Phase 2.1: 10 000-event burst 294 s -> 53.7 s | | |

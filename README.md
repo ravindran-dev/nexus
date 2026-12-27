@@ -66,3 +66,7 @@ Name the phone, scan the join QR from the admin's **Devices** page (or share the
 | Benchmarks | `benchmarks/run_all.py`, `benchmarks/results/` |
 
 NEXUS supports human-supervised coordination. It does not replace emergency services, and routes are never guaranteed safe.
+
+## License
+
+The code is under the [MIT License](LICENSE). The map data is from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under the ODbL 1.0.

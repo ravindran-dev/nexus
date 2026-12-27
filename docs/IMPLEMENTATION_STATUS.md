@@ -35,6 +35,6 @@ As of 2026-12-20 (Phase 2.1). Statuses:
 | CI workflow | Written, not yet run on GitHub | Written | `.github/workflows/ci.yml` |
 | Physical device testing | Not started | Not started | Plan and recording sheet written; all NOT RUN |
 | Twilio, Jira, Cognizant, LoRa integrations | Out of scope | | |
-| License | **Missing** | | Owner decision |
+| License | Done | | MIT; map data ODbL 1.0 |
 
 Details: TEST_MATRIX.md, BENCHMARK_REPORT.md, KNOWN_LIMITATIONS.md.

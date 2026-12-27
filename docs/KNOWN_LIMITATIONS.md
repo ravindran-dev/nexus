@@ -93,8 +93,8 @@ certified, and must not be relied on as the only means of emergency coordination
 
 ## Product and legal
 
-- **No license file.** Reuse terms are undefined; the repository owner must choose one.
-  This blocks release.
+- **Licenses.** The code is MIT (`LICENSE`). The bundled Velachery road data is from
+  OpenStreetMap contributors under the ODbL 1.0. MicroDet weights (GPL-3.0) are not bundled.
 - Not tested on physical devices; see PHYSICAL_DEVICE_TEST_PLAN.md, status NOT RUN for
   every configuration A–F. Battery drain, radio range, Doze and vendor battery managers are
   all unmeasured.
