@@ -232,8 +232,7 @@ class EventLog(private val file: File?) {
                 val exp = e.expiresAt
                 if (exp != null && now > exp && !e.type.startsWith("MEMBERSHIP")) continue
             }
-            // Journal line length approximates the wire size without reading the body back.
-            val sz = if (e.diskLength > 0) e.diskLength else Json.canonical(e.body).length + 140
+            val sz = e.wireSize
             if (outList.isNotEmpty() && (outList.size >= limit || size + sz > maxBytes)) break
             outList.add(e); size += sz
         }

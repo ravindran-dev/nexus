@@ -142,6 +142,30 @@ class RfcommTest {
         assertTrue(!bt.handles("192.168.43.1:47800") && tcp.handles("192.168.43.1:47800"))
     }
 
+    // ------------------------------------------------------------------ a slow radio
+    /** [reports] wait on phone A; the radio is cut [cuts] times on the way. Returns the seconds until B has them all. */
+    private fun catchUp(bytesPerSecond: Int, reports: Int, cuts: Int): Double {
+        val air = Air(bytesPerSecond); val a = synchronized(nodes) { node("A$bytesPerSecond") }; val b = synchronized(nodes) { node("B$bytesPerSecond") }
+        a.bluetooth(air, macA, macB); b.bluetooth(air, macB)
+        repeat(reports) { a.report("stranded_people", "Family $it on the terrace (SYNTHETIC)", "Water at the first floor, reachable by boat from the temple side", loc, 4, 4, emptyList()) }
+        val t0 = System.nanoTime(); b.start(); a.start()
+        repeat(cuts) {
+            val before = b.log.count()
+            waitFor("progress after cut $it at $bytesPerSecond B/s", 60_000) { b.log.count() > before + 40 }   // what came before is kept
+            air.wires.forEach { w -> w.shut() }
+        }
+        waitFor("all $reports reports at $bytesPerSecond B/s", 150_000) { b.graph().incidents.size == reports }
+        return (System.nanoTime() - t0) / 1e9
+    }
+
+    /** A full batch of 200 reports needs 18 s at 10 KB/s and 37 s at 5 KB/s; a peer that hears nothing hangs up after 12 s. */
+    @Test fun waitingReportsCatchUpOverASlowRadioThatIsCutSeveralTimes() {
+        val results = listOf(Triple(10_000, 400, 4), Triple(5_000, 220, 3)).map { (speed, reports, cuts) ->
+            java.util.concurrent.CompletableFuture.supplyAsync { "$reports reports at $speed B/s, $cuts cuts: %.0f s".format(catchUp(speed, reports, cuts)) }
+        }.map { it.get() }
+        println(results)
+    }
+
     // ------------------------------------------------------------------ two phones
     @Test fun reportsCrossOverBluetoothAlone() {
         val air = Air(); val a = node("Phone A"); val b = node("Phone B")
