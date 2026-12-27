@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 /** How one session behaves when the peer is gone, silent or hostile, over in-memory pipes. */
 class SessionTest {
     /** One direction of a link: a full pipe blocks the writer, [end] ends every wait. */
-    private class Pipe(private val capacity: Int) {
+    private class Pipe(private val capacity: Int, private val bytesPerSecond: Int = 0) {
         private val buf = java.util.ArrayDeque<ByteArray>()
         private var held = 0
         private var at = 0
@@ -40,6 +40,7 @@ class SessionTest {
                     while (held >= capacity && !ended) lock.wait()
                     if (ended) throw IOException("pipe closed")
                     val n = minOf(capacity - held, off + len - i)
+                    if (bytesPerSecond > 0) Thread.sleep(n * 1000L / bytesPerSecond)
                     buf.addLast(b.copyOfRange(i, i + n)); held += n; i += n; lock.notifyAll()
                 }
             }
@@ -63,8 +64,8 @@ class SessionTest {
     private fun node(who: Identity = Identity.generate()) = Node(who, group, NodeConfig("Phone", discovery = false), null)
 
     /** Two ends of one secure link, and the pipe that carries bytes to the first. */
-    private fun link(a: Identity, b: Identity, capacity: Int = 1 shl 16): Triple<SecureLink, SecureLink, Pipe> {
-        val toA = Pipe(capacity); val toB = Pipe(capacity)
+    private fun link(a: Identity, b: Identity, capacity: Int = 1 shl 16, bytesPerSecond: Int = 0): Triple<SecureLink, SecureLink, Pipe> {
+        val toA = Pipe(capacity, bytesPerSecond); val toB = Pipe(capacity, bytesPerSecond)
         val other = CompletableFuture.supplyAsync { SecureLink.handshake(End(toB, toA), b, group.groupId, false, null, emptyMap<String, Any?>()) { null } }
         val la = SecureLink.handshake(End(toA, toB), a, group.groupId, true, null, emptyMap<String, Any?>()) { null }
         return Triple(la, other.get(), toA)
@@ -138,5 +139,24 @@ class SessionTest {
         runCatching { for (events in own.chunked(200)) hostile.send(mapOf("t" to "SYNC_RESPONSE", "events" to events)) }
         waitFor("the end of the session") { s.closed && node.linkErrors.any { "peer does not read" in it } }
         assertTrue(s.waitingAcks <= Session.ACKS_MAX + Session.BATCH * 2)
+    }
+
+    /** At 5 KB/s a summary of 19 KB takes longer than the time between two heartbeats. Reports must still get their turn. */
+    @Test fun reportsCrossASlowLinkWithLongSummariesOnBothSides() {
+        val a = node(admin); val b = node(); val third = Identity.generate(); val now = System.currentTimeMillis()
+        fun grant(who: Identity) = a.create("MEMBERSHIP_GRANTED", mapOf("group_id" to group.groupId, "node_id" to who.nodeId, "public_key" to who.publicKeyHex,
+            "role" to "rescue_volunteer", "display_name" to "Phone", "valid_from" to now - 86_400_000, "valid_until" to now + 86_400_000, "key_epoch" to 0L)).wire()
+        for (g in listOf(grant(b.identity), grant(third))) assertEquals("new", b.replica.ingest(g, null))
+        for (k in 1..520L) {      // every second number is missing, so each one is listed
+            val (body, sig) = Envelope.build(third, "INCIDENT_CREATED", Payloads.incident("flooding", "Third $k (SYNTHETIC)", "", Loc(12.97, 80.22, 15, "gps"), 3, null, emptyList()),
+                authorSeq = 1_000_000_000_000 + 2 * k, logicalClock = 1000 + k, createdAt = now)
+            for (n in listOf(a, b)) assertEquals("new", n.replica.ingest(Event(body, sig).wire(), null))
+        }
+        assertTrue(Json.canonical(a.log.summary()).length > 19_000)
+        val own = listOf(a, b).flatMap { n -> List(10) { n.report("flooding", "Own $it (SYNTHETIC)", "", Loc(12.97, 80.22, 15, "gps"), 3, null, emptyList()).id } }
+        val (la, lb, _) = link(a.identity, b.identity, capacity = 1024, bytesPerSecond = 5_000)
+        listOf(Session(a, la, null), Session(b, lb, null)).forEach { sessions += it; it.start() }
+        waitFor("every report on both sides", 90_000) { own.all { a.log.has(it) && b.log.has(it) } }
+        waitFor("every acknowledgement", 90_000) { own.all { a.log.ackedBy(it).isNotEmpty() || b.log.ackedBy(it).isNotEmpty() } }
     }
 }

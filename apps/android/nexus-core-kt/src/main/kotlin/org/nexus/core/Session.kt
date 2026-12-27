@@ -32,6 +32,7 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
     @Volatile private var lacks = false                                 // the peer may lack more than it was sent
     @Volatile private var ask = true                                    // say what we have and ask for the rest: at first, and after a full batch
     @Volatile private var beatDue = false
+    private var beatSent = false                                        // writer only: the last message was a heartbeat
 
     /** Reading comes first and never waits for writing: two peers that greet each other over a small pipe both get through. */
     fun start() {
@@ -78,12 +79,14 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
 
     /** One message: signs of life and acknowledgements first, so the peer can go on; then events. False when there is nothing to send now. */
     private fun sendNext(): Boolean {
-        if (beatDue) {
-            beatDue = false
+        // Never two in a row while something else waits: on a slow link a long summary takes longer than the beat.
+        if (beatDue && !beatSent) {
+            beatDue = false; beatSent = true
             send(mapOf("t" to "HEARTBEAT", "summary" to node.log.summary(), "status" to mapOf(
                 "display_name" to node.config.displayName, "events" to node.log.count().toLong(), "peers" to node.sessionCount().toLong())))
             return true
         }
+        beatSent = false
         val ids = synchronized(acks) { acks.take(BATCH).also { acks.removeAll(it.toSet()) } }
         if (ids.isNotEmpty()) { send(mapOf("t" to "ACK", "ids" to ids)); return true }
         if (ask) { ask = false; send(mapOf("t" to "SYNC_REQUEST", "summary" to node.log.summary())); return true }
