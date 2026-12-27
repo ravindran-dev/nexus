@@ -32,7 +32,9 @@ jobs:
       - name: Tests
         run: pytest -q -p no:cacheprovider
       - name: Dependency vulnerabilities
-        run: pip-audit --progress-spinner off -l
+        # CVE-2026-137940: a crash in Pillow's ImageMath, which NEXUS does not use. No fixed Pillow
+        # release exists (checked 2026-12-27); remove the exception when there is one.
+        run: pip-audit --progress-spinner off -l --ignore-vuln CVE-2026-137940
 
   benchmarks-quick:
     runs-on: ubuntu-latest
