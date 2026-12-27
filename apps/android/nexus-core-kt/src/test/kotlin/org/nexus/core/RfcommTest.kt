@@ -257,7 +257,7 @@ class RfcommTest {
         waitFor("a link") { a.sessionCount() == 1 && b.sessionCount() == 1 }
         val s = listOf(a.peers().single(), b.peers().single())
         fun left() = Thread.getAllStackTraces().keys.filter { t -> t.isAlive && Regex("nexus-(rx|tx|hb)-.*").matches(t.name) }
-        assertEquals(6, left().count { t -> s.any { t.name.endsWith(it.peerId.take(6)) } })
+        waitFor("three threads on each side") { left().count { t -> s.any { t.name.endsWith(it.peerId.take(6)) } } == 6 }
         ears(air); air.wires.forEach { it.stalled = true }
         repeat(40) { a.sos("Stuck $it (SYNTHETIC)") }                    // fills the buffer, so a writer hangs as well
         waitFor("both sides give up") { s.all { it.closed } }

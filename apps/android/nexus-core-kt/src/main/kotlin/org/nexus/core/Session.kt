@@ -30,17 +30,11 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Boolean>) = size > KNOWN_MAX
     }
     @Volatile private var lacks = false                                 // the peer may lack more than it was sent
-    @Volatile private var askAgain = false                              // a full batch came: ask for the next
+    @Volatile private var ask = true                                    // say what we have and ask for the rest: at first, and after a full batch
+    @Volatile private var beatDue = false
 
+    /** Reading comes first and never waits for writing: two peers that greet each other over a small pipe both get through. */
     fun start() {
-        try {
-            if (node.replica.role == null) send(mapOf("t" to "JOIN_REQUEST", "display_name" to node.config.displayName.take(80),
-                "platform" to node.config.platform, "requested_role" to node.config.requestedRole))
-            send(mapOf("t" to "SYNC_REQUEST", "summary" to node.log.summary()))
-        } catch (e: Exception) {
-            // The peer may refuse us after its AUTH (authorization runs last): drop the session so we redial later.
-            close("start failed: ${e.message}"); return
-        }
         threads += thread("rx") { reader() }
         threads += thread("tx") { writer() }
         threads += thread("hb") { heartbeat() }
@@ -54,7 +48,8 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
 
     fun close(reason: String) {
         if (!ending.compareAndSet(false, true)) return
-        runCatching { send(mapOf("t" to "BYE", "reason" to reason)) }
+        // A goodbye is a courtesy: a peer that does not read must not hold us here.
+        runCatching { Thread({ runCatching { send(mapOf("t" to "BYE", "reason" to reason)) } }, "nexus-bye").apply { isDaemon = true; start() }.join(BYE_MS) }
         link.close()
         threads.forEach { if (it !== Thread.currentThread()) it.interrupt() }
         node.sessionClosed(this, reason)
@@ -72,18 +67,26 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
     private fun wanted(e: Event) = !EventLog.covers(peerSummary, e.origin, e.seq) && !window.holds(e.id) && !isKnown(e.id)
 
     /**
-     * Sends everything but heartbeats. The reader never writes: on a slow link writing can take seconds, and two
-     * peers that write while neither reads would wait for each other.
+     * The only one that sends. The reader and the heartbeat never do: writing can take seconds on a slow link and
+     * for ever to a peer that is gone. Two peers that write while neither reads would wait for each other.
      */
     private fun writer() {
+        if (node.replica.role == null) send(mapOf("t" to "JOIN_REQUEST", "display_name" to node.config.displayName.take(80),
+            "platform" to node.config.platform, "requested_role" to node.config.requestedRole))
         while (!closed) if (!sendNext()) { work.tryAcquire(1, TimeUnit.SECONDS); work.drainPermits() }
     }
 
-    /** One message: acknowledgements first, so the peer can go on; then events. False when there is nothing to send now. */
+    /** One message: signs of life and acknowledgements first, so the peer can go on; then events. False when there is nothing to send now. */
     private fun sendNext(): Boolean {
+        if (beatDue) {
+            beatDue = false
+            send(mapOf("t" to "HEARTBEAT", "summary" to node.log.summary(), "status" to mapOf(
+                "display_name" to node.config.displayName, "events" to node.log.count().toLong(), "peers" to node.sessionCount().toLong())))
+            return true
+        }
         val ids = generateSequence { acks.poll() }.take(BATCH).toList()
         if (ids.isNotEmpty()) { send(mapOf("t" to "ACK", "ids" to ids)); return true }
-        if (askAgain) { askAgain = false; send(mapOf("t" to "SYNC_REQUEST", "summary" to node.log.summary())); return true }
+        if (ask) { ask = false; send(mapOf("t" to "SYNC_REQUEST", "summary" to node.log.summary())); return true }
         val events = nextEvents()
         if (events.isEmpty()) return false
         send(mapOf("t" to "SYNC_RESPONSE", "events" to events.values.toList()))
@@ -136,8 +139,7 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
             Thread.sleep((HEARTBEAT_MS * (0.8 + 0.4 * Math.random())).toLong())
             // A large message on a slow link counts as life while its bytes arrive, but not for ever.
             if (System.nanoTime() - maxOf(lastRx, link.lastHeard) > TIMEOUT_NS || link.messageAgeNs() > MESSAGE_MAX_NS) { close("peer timed out"); return }
-            send(mapOf("t" to "HEARTBEAT", "summary" to node.log.summary(), "status" to mapOf(
-                "display_name" to node.config.displayName, "events" to node.log.count().toLong(), "peers" to node.sessionCount().toLong())))
+            beatDue = true; work.release()
         }
     }
 
@@ -180,7 +182,7 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
             if (r == "new" || r == "duplicate" || r == "pending") runCatching { stored += ((raw as Map<*, *>)["body"] as Map<*, *>)["event_id"] as String }
             if (r.startsWith("rejected")) invalid++
         }
-        if (events.size >= BATCH) askAgain = true
+        if (events.size >= BATCH) ask = true
         acks.addAll(stored)
         markKnown(stored)   // the peer holds what it sent; this also wakes the writer
     }
@@ -190,6 +192,7 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
         const val HEARTBEAT_MS = 3000.0
         const val TIMEOUT_NS = 12_000_000_000L
         const val MAX_INVALID = 20
+        const val BYE_MS = 500L
         /** The largest message (512 KiB) needs 105 s at 5 KB/s. */
         const val MESSAGE_MAX_NS = 120_000_000_000L
         const val PUSH_MAX = 5000           // new events waiting for one peer (bounded memory)

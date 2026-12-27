@@ -5,10 +5,12 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** How one session behaves when the peer is gone, silent or hostile, over in-memory pipes. */
 class SessionTest {
@@ -56,7 +58,7 @@ class SessionTest {
     private val group = GroupConfig("g-session", "Drill (SYNTHETIC)", admin.publicKeyHex, "Control room")
     private val sessions = ArrayList<Session>()
 
-    @AfterTest fun closeAll() = sessions.forEach { it.close("test over") }
+    @AfterTest fun closeAll() = sessions.forEach { s -> runCatching { CompletableFuture.runAsync { s.close("test over") }.get(5, TimeUnit.SECONDS) } }
 
     private fun node(who: Identity = Identity.generate()) = Node(who, group, NodeConfig("Phone", discovery = false), null)
 
@@ -91,5 +93,33 @@ class SessionTest {
         } finally { Thread.setDefaultUncaughtExceptionHandler(before) }
         assertEquals(emptyList(), escaped.map { it.toString() }.distinct(), "exceptions that left a session thread")
         assertEquals(rounds, ended.get(), "sessions reported as ended, once each")
+    }
+
+    /** Every second number is missing, so the summary lists each report: [reports] make it about 14 bytes longer each. */
+    private fun Node.withALongSummary(reports: Int) = apply {
+        for (k in 1..reports) {
+            val (body, sig) = Envelope.build(admin, "INCIDENT_CREATED", Payloads.incident("flooding", "Report $k (SYNTHETIC)", "", Loc(12.97, 80.22, 15, "gps"), 3, null, emptyList()),
+                authorSeq = 2L * k, logicalClock = 2L * k, createdAt = System.currentTimeMillis())
+            assertEquals("new", replica.ingest(Event(body, sig).wire(), null))
+        }
+    }
+
+    /** Both sides greet with a summary that does not fit into the pipe. If both wrote before reading, both would wait for ever. */
+    @Test fun twoPeersWithSummariesLargerThanThePipeStillSync() {
+        val a = node().withALongSummary(400); val b = node().withALongSummary(400)
+        val (la, lb, _) = link(a.identity, b.identity, capacity = 2048)
+        val sa = Session(a, la, null).also { sessions += it }; val sb = Session(b, lb, null).also { sessions += it }
+        val starting = listOf(sa, sb).map { CompletableFuture.runAsync { it.start() } }
+        waitFor("both summaries") { sa.peerSummary != null && sb.peerSummary != null }
+        starting.forEach { it.get() }
+    }
+
+    /** Writing to it blocks for ever. That must not keep the session from noticing the silence, or from ending. */
+    @Test fun aPeerThatNeitherReadsNorSpeaksIsDropped() {
+        val node = node().withALongSummary(400)
+        val (mine, _, _) = link(node.identity, Identity.generate(), capacity = 2048)
+        val s = Session(node, mine, null).also { sessions += it }
+        CompletableFuture.runAsync { s.start() }
+        waitFor("the end of the session", 20_000) { s.closed && node.linkErrors.any { "peer timed out" in it } }
     }
 }

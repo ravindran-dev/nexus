@@ -131,11 +131,13 @@ cannot cancel a search that another app or the settings page is running, which s
 
 **No timeouts in `BluetoothSocket`.** Android offers none, but promises that `close()` ends a blocked
 call. `WatchdogDuplex` uses that: one shared timer thread closes the link when the handshake is not
-finished after 10 s in total, or when one read or write has been stuck for 20 s. That is longer than
-the 12 s after which the sync session gives up by itself, so on a living link it never acts. When
-nothing arrives and nothing can be sent, reader, writer and heartbeat thread all end (tested).
-Connecting is cut off after 12 s and
-phones are called one at a time. An absent phone is called less and less often, down to about once a
+finished after 10 s in total, or when one read or write has been stuck for 20 s. The sync session
+gives up earlier by itself: it ends 12 s after the last byte from the peer, even while a write is
+stuck. Writing cannot block two living peers either, because each side goes on reading while it
+writes, however small the pipe (tested with 2 KB). So the 20 s are a second safety net. A write only gets there when
+less than 4 KB leave in 20 s, which is too slow for NEXUS anyway. When nothing arrives and nothing
+can be sent, reader, writer and heartbeat thread all end (tested).
+Connecting is cut off after 12 s and phones are called one at a time. An absent phone is called less and less often, down to about once a
 minute, so a link can take up to 90 s to come back.
 
 **One link per peer.** The first link wins, whichever carrier it uses. A second one to the same node
