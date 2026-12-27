@@ -30,6 +30,7 @@ import logging
 import random
 import time
 from collections import deque
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from ..protocol.envelope import Envelope, LinkMessage as L
@@ -47,6 +48,7 @@ HEARTBEAT_S = 3.0
 PEER_TIMEOUT_S = 12.0
 MAX_INVALID = 20
 MESSAGE_MAX_S = 120.0     # one message may take this long; the largest (512 KiB) needs 105 s at 5 KB/s
+ACKS_MAX = 5000           # acknowledgements waiting for one peer (bounded memory)
 PUSH_MAX = 5000           # new events waiting for one peer (bounded memory)
 KNOWN_MAX = 200_000       # ids remembered as held by the peer (bounded memory)
 
@@ -75,7 +77,7 @@ class SyncSession:
         self._fresh: list[Envelope] = []        # new events, most urgent first
         self._backlog: deque[Envelope] = deque()  # what the peer's summary lacks
         self._pushed: set[str] = set()          # ids of the message being sent that were new events
-        self._acks: deque[str] = deque()        # received and stored, not acknowledged yet
+        self._acks: dict[str, None] = {}        # received and stored, not acknowledged yet
         self._lacks = False                     # the peer may lack more than it was sent
         self._ask = False                       # say what we have and ask for the rest: at first, and after a full batch
         self._beat_due = False
@@ -188,7 +190,9 @@ class SyncSession:
                                       "status": self.node.peer_status()})
             return True
         if self._acks:
-            ids = [self._acks.popleft() for _ in range(min(BATCH_EVENTS, len(self._acks)))]
+            ids = list(islice(self._acks, BATCH_EVENTS))
+            for eid in ids:
+                del self._acks[eid]
             await self.link.send({"t": L.ACK.value, "ids": ids})
             return True
         if self._ask:
@@ -349,7 +353,11 @@ class SyncSession:
                 self.invalid += 1
                 self.node.metrics["rejected"] += 1
         if acks:
-            self._acks.extend(acks)
+            self._acks.update(dict.fromkeys(acks))
+            if len(self._acks) > ACKS_MAX:
+                # An honest sender stops long before this: it has at most a few hundred events on their way.
+                await self.close("peer does not read")
+                return
             self._mark_known(acks)   # the peer holds what it sent us: never send it back
         if self.invalid > MAX_INVALID:
             self.node.block_peer(self.peer_id, seconds=300, reason="too many invalid events")
