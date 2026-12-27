@@ -83,11 +83,14 @@ Wi-Fi and the hotspot off on **all three phones**. The top right of NEXUS must s
 
 **Part 4: both together (3 min).**
 
-11. Wi-Fi on for all phones. Wait 1 minute. The number at the top right counts each device once, and the laptop has all four reports once.
+11. Samsung: hotspot on. Moto, iQOO and laptop: join it again. Wait 1 minute. The number at the top right counts each device once, and the laptop has all four reports once.
 
-**Reading "waiting to be acknowledged"** (page **Devices**, on the Map "waiting to send"): it counts your own reports that no
-other device has confirmed yet. If a link breaks just after a report arrived, the number can stay up until the two
-devices meet again. Then it goes down within a few seconds by itself. The report is not lost.
+**Reading "not confirmed yet"** (pages **Map** and **Devices**): it counts your own reports that no other device has confirmed. If a link
+breaks just after a report arrived, the confirmation is lost and the number stays up, although the report did arrive. So
+do not judge by this number: look at the other device. A number that stays up after steps 4 or 9 is not a FAIL.
+
+**Do not use *Leave group* and then join the same group again** with a phone. Its new reports may then never reach the others, without
+an error. If a phone has to start over: uninstall NEXUS, install it again, and approve it as a new device.
 
 ## Results
 

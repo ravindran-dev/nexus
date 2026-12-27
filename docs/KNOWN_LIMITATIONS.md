@@ -47,9 +47,17 @@ certified, and must not be relied on as the only means of emergency coordination
   a slowed local connection, not over a radio. When the device with the backlog still runs the
   version before the byte limit (28 December 2026), it takes about 80 s and 5 minutes. Two such
   devices got nothing across in 100 s at 10 KB/s (PROTOCOL_SPECIFICATION.md, section 7).
-- **"Not sent yet" can count too many:** when a link breaks after a report arrived but before the
-  acknowledgement came back, the author's phone keeps counting that report as not sent. The
-  report itself is not lost.
+- **"Not confirmed yet" does not mean "not arrived":** the phone counts its own entries that no
+  other device has acknowledged. When a link breaks after a report arrived but before the
+  acknowledgement came back, the report stays in that count until some other
+  device acknowledges it too, which may never happen, although it was delivered.
+- **Leaving a group and joining it again can lose reports.** The phone keeps its device key but
+  deletes its entries, so it can give a new report a number it has used before. Devices that hold
+  the old report under that number refuse the new one, and the phone shows no error. Until this is
+  fixed, do not use *Leave group* to join the same group again on that phone. Join as a new device instead: uninstall
+  NEXUS, install it again and let the administrator approve it. That makes a new key, whose reports are
+  accepted (checked with the protocol core on the JVM, not on a phone). Reports that had not reached any other device are
+  lost in both cases.
 - **Multi-hop is store-and-forward, not routing.** A report crosses between two networks only
   if a device moves between them or is in both. Nothing guarantees delivery without such a
   path, and the author's device knows only what its direct peers acknowledge.

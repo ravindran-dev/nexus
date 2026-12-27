@@ -325,7 +325,7 @@ fun MapScreen(s: UiState, flash: Flash, open: (String) -> Unit) {
     val g = s.graph
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf(("${g?.incidents?.values?.count { it.st != "resolved" } ?: 0}") to "open incidents", ("${g?.resources?.size ?: 0}") to "resources",
-            ("${s.waitingToSend}") to "waiting to send").forEach { (v, l) ->
+            ("${s.unconfirmed}") to "not confirmed yet").forEach { (v, l) ->
             Column(Modifier.weight(1f)) { Text(v, fontSize = 20.sp, fontWeight = FontWeight.Bold); Muted(l, 12) } }
     }
     Spacer(Modifier.height(12.dp))
@@ -593,7 +593,7 @@ fun DevicesScreen(s: UiState, flash: Flash) {
         Card {
             H("This device"); Text(s.name, fontSize = 18.sp, fontWeight = FontWeight.Bold); Muted("${pretty(s.role)} · ${s.group?.name}")
             Spacer(Modifier.height(10.dp)); Fp(s.fingerprint)
-            Spacer(Modifier.height(10.dp)); Muted("${s.events} events stored on this phone · ${s.waitingToSend} waiting to be acknowledged", 12)
+            Spacer(Modifier.height(10.dp)); Muted("${s.events} events stored on this phone · ${s.unconfirmed} not confirmed yet", 12)
         }
         Card {
             H("Connected now · ${s.peers.size}")

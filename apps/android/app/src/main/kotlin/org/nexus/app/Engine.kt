@@ -35,7 +35,8 @@ data class UiState(
     val peers: List<PeerView> = emptyList(),
     val graph: GraphState? = null,
     val events: Int = 0,
-    val waitingToSend: Int = 0,
+    /** Own entries no other device has acknowledged. Some of them may have arrived all the same. */
+    val unconfirmed: Int = 0,
     val tick: Long = 0,
     val serviceError: String? = null,
     val bluetooth: BluetoothView = BluetoothView(),
@@ -169,7 +170,7 @@ object Engine {
             peers = n.peers().map { PeerView(it.peerId, n.nameOf(it.peerId).let { nm -> if (nm == it.peerId.take(8)) it.peerName ?: nm else nm },
                 if (BtAddress.mac(it.link.remoteAddress) != null) "Bluetooth" else it.address) },
             graph = g, events = n.log.count(),
-            waitingToSend = n.log.countUnacked(n.nodeId),
+            unconfirmed = n.log.countUnacked(n.nodeId),
             tick = System.currentTimeMillis(), serviceError = serviceError, bluetooth = bt.view())
     }
 

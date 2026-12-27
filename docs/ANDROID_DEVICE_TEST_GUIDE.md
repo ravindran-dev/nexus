@@ -63,7 +63,7 @@ and UDP 47700 through the laptop firewall, otherwise phones cannot reach it.
 | L6 | Approve on laptop | Phone opens the main screen with the approved role |
 | L7 | Rotate during onboarding | Typed name and code are kept |
 | L8 | Report offline | Wi-Fi off, submit an SOS: "Report saved on this phone · not sent yet" |
-| L9 | Reconnect | Wi-Fi on: the report appears on the laptop. The phone's "waiting to send" count drops |
+| L9 | Reconnect | Wi-Fi on: the report appears on the laptop. The phone's "not confirmed yet" count drops |
 | L10 | Background 10 min | Notification visible. A laptop report arrives meanwhile and is shown on return |
 | L11 | Force-stop and reopen | `adb shell am force-stop org.nexus.app`, reopen: same identity, all reports kept, no new onboarding |
 | L12 | Battery saver on | Repeat L9 and L10 and note any difference |
