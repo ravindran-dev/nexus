@@ -16,7 +16,7 @@ As of 2026-12-20 (Phase 2.1). Statuses:
 | Admin checkpoints (trusted-time anchors) | Done | Not started | Sent by the admin's renewal loop every 10 minutes |
 | Admin auto-renewal | Done | Not started | Renews 7 days before expiry |
 | Secure link (SIGMA-style) | Done, not formally analysed | Done (Phase 1) | Replace with Noise XX before deployment |
-| Sync: push + anti-entropy | Done | Done | Phase 2.1 flow control: in-flight window, no redundant re-sends (SYNC_PERFORMANCE_REPORT.md) |
+| Sync: push + anti-entropy | Done | Done | Phase 2.1 flow control: in-flight window, no redundant re-sends (SYNC_PERFORMANCE_REPORT.md); messages sized to the speed of the link |
 | Summary `ranges` (gap-exact anti-entropy) | Done | Done (compiled, interop-tested) | Fixes a livelock found in Phase 2 |
 | Storage: atomic seq + insert, integrity check, backup | Done | Not started | `nexus backup`, `nexus verify` |
 | Schema versioning / migration | Not started | Not started | |
@@ -28,12 +28,13 @@ As of 2026-12-20 (Phase 2.1). Statuses:
 | Routing (OSM Velachery roads, offline) | Done | Not started | Boats may cross "blocked" segments |
 | Dashboard API security (`RequestGuard`) | Done | n/a | |
 | Dashboard UI | Done | n/a | Phase 2.1: status tiles, delivery states, contested and authority warnings, layer toggles, keyboard navigation, mobile layout |
-| Android app (TCP + UDP multicast) | n/a | Partial: debug APK builds, lint clean of errors; never run on a device | No Wi-Fi Direct or Bluetooth; ANDROID_BUILD_GUIDE.md |
+| Android app (TCP + UDP multicast) | n/a | Partial: debug APK builds, lint clean of errors; never run on a device | No Wi-Fi Direct; ANDROID_BUILD_GUIDE.md |
+| Bluetooth between paired phones (RFCOMM) | Not started | Untested: built, not yet tested between real phones | Logic tested on the JVM over in-memory pipes (`RfcommTest`, 16 tests); TRANSPORT_ARCHITECTURE.md section 6 |
 | Edge vision adapter (ONNX) | Done, synthetic model only | Not started | No bundled weights |
 | Chennai simulation | Done | n/a | `scripts/simulate_chennai.py` |
 | Demo `scripts/demo_scenario.py` | Done (rewritten in Phase 2.1) | n/a | 4 separate processes, 12 checks; DEMO_GUIDE.md; regression test `test_demo.py` |
 | CI workflow | Written, not yet run on GitHub | Written | `.github/workflows/ci.yml` |
-| Physical device testing | Not started | Not started | Plan and recording sheet written; all NOT RUN |
+| Physical device testing | Not started | Not started | Plan, recording sheet and a 30-minute first test (PHONE-TEST-30-MIN.md) written; all NOT RUN |
 | Twilio, Jira, Cognizant, LoRa integrations | Out of scope | | |
 | License | Done | | MIT; map data ODbL 1.0 |
 

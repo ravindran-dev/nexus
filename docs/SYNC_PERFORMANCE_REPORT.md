@@ -62,6 +62,13 @@ A second profile, run after the first fixes, found a fourth cost:
 | Configurable per-peer rate (`peer_event_rate`, `peer_event_burst`; defaults unchanged at 200/s, burst 600) | `core/nexus/node.py` | Lets the benchmark show where the limit is the bottleneck |
 | Kotlin port of the window and exclude logic | `EventLog.kt`, `Session.kt` | Same behaviour on Android (compiled and interop-tested on the JVM only) |
 
+Since 28 December 2026 the window also limits bytes and follows the speed of the link
+(PROTOCOL_SPECIFICATION.md, section 7). Waiting reports, before and after: on localhost at full
+speed, 8 000 crossed in 1.4 to 1.5 s and 1.4 to 1.6 s (Kotlin, four runs each) and 3 000 in
+12.1 s and 12.1 s (Python, held by its rate limit, one run each); over a simulated 2 MB/s line with
+20 ms delay each way, 3 000 crossed in 2.0 s and 1.9 s (Kotlin, one run each). Slow links:
+`tests/test_slow_link.py`. The figures in section 4 are from before this change.
+
 Regression tests: `tests/test_sync_flow_control.py` (a 1 200-event burst must stay within
 5% of the minimum transfers; frames lost on the wire are sent again; a rate-limited
 receiver loses nothing). The fault and property suites (`test_distributed_faults.py`,

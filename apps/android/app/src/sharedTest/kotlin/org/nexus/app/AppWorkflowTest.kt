@@ -110,8 +110,8 @@ class AppWorkflowTest {
         val title = "Family on rooftop (SYNTHETIC)"
         val err = runBlocking { Engine.act { it.report("stranded_people", title, "test", Loc(12.9776, 80.2210, 15, "gps"), 5, 5, emptyList()) } }
         assertNull(err)
-        // No peer has acknowledged it: it must count as waiting to send, not as delivered.
-        waitFor("unsent count") { Engine.state.value.waitingToSend == 1 }
+        // No peer has acknowledged it: it must count as not confirmed.
+        waitFor("unconfirmed count") { Engine.state.value.unconfirmed == 1 }
         waitFor("incident in the list") { ui.onAllNodes(androidx.compose.ui.test.hasText("Incidents", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("Incidents (1)").performClick()
         ui.onNodeWithText(title).assertIsDisplayed()

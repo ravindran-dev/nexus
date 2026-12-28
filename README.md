@@ -34,6 +34,8 @@ cd apps/android && ./gradlew :app:assembleDebug        # JDK 17-21, Android SDK
 adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
+**Without Wi-Fi:** phones that are already approved and paired with each other can also sync over Bluetooth (**Devices** → *Turn on Bluetooth*). This is built, not yet tested between real phones; the steps to test it are in [docs/PHONE-TEST-30-MIN.md](docs/PHONE-TEST-30-MIN.md). Laptops still need Wi-Fi or a hotspot.
+
 Name the phone, scan the join QR from the admin's **Devices** page (or share the join code into the app from any chat app), and wait for approval. Then report from the map, set road status, and follow incidents.
 
 <p><img src="docs/screenshots/android/map.png" width="200"> <img src="docs/screenshots/android/report-sent.png" width="200"> <img src="docs/screenshots/android/road-status.png" width="200"> <img src="docs/screenshots/android/waiting-approval.png" width="200"></p>
@@ -62,6 +64,7 @@ Name the phone, scan the join QR from the admin's **Devices** page (or share the
 | CLI (`nexus up`, `nexus node`, `nexus demo`) | `core/nexus/cli.py` |
 | Kotlin node: protocol, secure link, sync, log (Android) | `apps/android/nexus-core-kt/src/main/kotlin/org/nexus/core/` |
 | Android app: onboarding, map, reports, roads, devices | `apps/android/app/src/main/kotlin/org/nexus/app/` (`MainActivity.kt`, `MapView.kt`, `Engine.kt`) |
+| Bluetooth between paired phones (built, not yet tested between real phones) | `nexus-core-kt/.../Rfcomm.kt`, `app/.../Bluetooth.kt` |
 | Tests | `tests/` (join flow: `tests/test_join.py`) |
 | Benchmarks | `benchmarks/run_all.py`, `benchmarks/results/` |
 

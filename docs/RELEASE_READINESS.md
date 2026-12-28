@@ -19,7 +19,7 @@ been run.
 
 ## Should fix before field trials
 
-- Router-independent transport (Bluetooth RFCOMM first; TRANSPORT_ARCHITECTURE.md).
+- Router-independent transport: Bluetooth between paired phones is built, not yet tested between real phones (PHONE-TEST-30-MIN.md). Wi-Fi Direct is not started.
 - Incremental state fold (the full rebuild is ~4 s at 100k events on a laptop).
 - Negotiated heartbeat interval, so phones can slow down in the background.
 - Schema versioning and migration (`PRAGMA user_version`).
@@ -30,12 +30,13 @@ been run.
 
 ## Ready (verified on this machine)
 
-- Python core: **191/191** tests pass, including the Phase 3 multi-hop, memory-path, drill
+- Python core: **199/199** tests pass (28 December 2026), including the Phase 3 multi-hop, memory-path, drill
   and owner-authority tests.
-- Kotlin core: **23/23** JVM tests pass, including live Python↔Kotlin interop, the transport
-  abstraction, disk-backed log, torn-journal recovery and compact registers.
+- Kotlin core: **49/49** JVM tests pass (28 December 2026), including live Python↔Kotlin interop, the
+  transport abstraction, Bluetooth over in-memory pipes (no radio), disk-backed log, torn-journal recovery and compact registers.
 - Android app: 5/5 workflow tests (Robolectric); lint 0 errors, 8 warnings (dependency
-  versions and one documented orientation override); debug APK and test APK build.
+  versions and one documented orientation override); debug APK and test APK build. These are from
+  before Bluetooth was added. With it the app was compiled; lint and workflow tests were not re-run.
 - Memory: 100 000 events peak 424 MB per Python node (was 1,141 MB); Kotlin core ~125 MB of
   JVM heap (MOBILE_MEMORY_REPORT.md).
 - Offline operation: no cloud service, CDN, remote font or map tile needed (audited in Phase 2).

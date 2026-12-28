@@ -100,6 +100,9 @@ class Event(body: Map<String, Any?>, signature: String, var hops: Int = 0, var r
     /** Forget the body and signature; they are re-read from [src] on demand. */
     internal fun spill(src: BodySource) { source = src; heldBody = null; heldSig = null }
 
+    /** About what [wire] takes on a link. The journal line length says it without reading the body back. */
+    internal val wireSize: Int get() = if (diskLength > 0) diskLength else Json.canonical(body).toByteArray(Charsets.UTF_8).size + 140
+
     fun wire(): Map<String, Any?> = mapOf("body" to body, "signature" to signature,
         "relay" to mapOf("hops" to hops.toLong(), "received_from" to receivedFrom, "received_at" to receivedAt))
 

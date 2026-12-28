@@ -17,18 +17,20 @@ interface Duplex : Closeable {
     val output: OutputStream
     /** Human-readable remote end, for diagnostics only (never used for trust decisions). */
     val remote: String
-    /** Read timeout used during the handshake; 0 = none. A carrier without timeouts may ignore it. */
+    /** Read timeout used during the handshake; 0 = none. A carrier without timeouts closes itself instead ([WatchdogDuplex]). */
     fun setReadTimeout(ms: Int)
 }
 
 /**
  * One way of reaching peers. Implemented: [TcpTransport] (Wi-Fi LAN, phone hotspot, and the IP link a
- * Wi-Fi Direct group provides once formed). Not implemented: Bluetooth RFCOMM, Wi-Fi Aware, Nearby
- * Connections - each would yield a [Duplex] and reuse the handshake and sync unchanged
- * (docs/TRANSPORT_ARCHITECTURE.md).
+ * Wi-Fi Direct group provides once formed) and [RfcommTransport] (Bluetooth between paired phones). Not
+ * implemented: Wi-Fi Direct groups, Wi-Fi Aware, Nearby Connections - each would yield a [Duplex] and reuse
+ * the handshake and sync unchanged (docs/TRANSPORT_ARCHITECTURE.md).
  */
 interface Transport {
     val name: String
+    /** Longest pause between two attempts to reach an absent peer. */
+    val maxBackoffMs: Long get() = 15_000L
     /** True if this transport can dial [address] (TCP: "host:port"). */
     fun handles(address: String): Boolean
     fun dial(address: String, timeoutMs: Int): Duplex

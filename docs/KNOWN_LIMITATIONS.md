@@ -37,10 +37,28 @@ certified, and must not be relied on as the only means of emergency coordination
 - **Hop limit 8** for ordinary events (16 for membership). In a line of more than 9
   devices, reports do not reach the far end until devices move. This is tested in
   `test_distributed_faults.py::test_hop_limit_bounds_relay_in_a_16_node_chain`.
-- **Transport:** Wi-Fi LAN or phone hotspot only (TCP plus UDP multicast discovery). No
-  Wi-Fi Direct, Bluetooth, Wi-Fi Aware, Nearby Connections or LoRa. Without a router or hotspot, phones
-  cannot connect at all. Since Phase 3 both nodes have a carrier-independent `Transport`
-  interface, so a new radio needs only an adapter (TRANSPORT_ARCHITECTURE.md). None has been written.
+- **Transport:** Wi-Fi LAN or phone hotspot (TCP plus UDP multicast discovery). Bluetooth between
+  paired phones is **built, not yet tested between real phones**, so do not count on it. No
+  Wi-Fi Direct, Wi-Fi Aware, Nearby Connections or LoRa (TRANSPORT_ARCHITECTURE.md).
+- **Bluetooth limits, known from the design:** phones only (laptops need Wi-Fi or a hotspot); each
+  pair of phones must be paired by hand beforehand; a new phone still joins through the laptop's
+  network; a link stays on Bluetooth even when Wi-Fi comes back, until it drops.
+- **Slow links:** 450 waiting reports need about 45 s at 10 KB/s and 90 s at 5 KB/s, in tests over
+  a slowed local connection, not over a radio. When the device with the backlog still runs the
+  version before the byte limit (28 December 2026), it takes about 80 s and 5 minutes. Two such
+  devices got nothing across in 100 s at 10 KB/s (PROTOCOL_SPECIFICATION.md, section 7).
+- **"Not confirmed yet" does not mean "not arrived":** the phone counts its own entries that no
+  other device has acknowledged. When a link breaks after a report arrived but before the
+  acknowledgement came back, the report stays in that count until some other
+  device acknowledges it too, which may never happen, although it was delivered.
+- **Leaving a group and joining it again can lose reports.** The phone keeps its device key but
+  deletes its entries, so it can give a new report a number it has used before. The new
+  report is then not delivered to devices that hold the old report under that number, and the phone
+  shows no error. Until this is
+  fixed, do not use *Leave group* to join the same group again on that phone. Join as a new device instead: uninstall
+  NEXUS, install it again and let the administrator approve it. That makes a new key, whose reports are
+  accepted (checked with the protocol core on the JVM, not on a phone). Reports that had not reached any other device are
+  lost in both cases.
 - **Multi-hop is store-and-forward, not routing.** A report crosses between two networks only
   if a device moves between them or is in both. Nothing guarantees delivery without such a
   path, and the author's device knows only what its direct peers acknowledge.
@@ -96,7 +114,7 @@ certified, and must not be relied on as the only means of emergency coordination
 - **Licenses.** The code is MIT (`LICENSE`). The bundled Velachery road data is from
   OpenStreetMap contributors under the ODbL 1.0. MicroDet weights (GPL-3.0) are not bundled.
 - Not tested on physical devices; see PHYSICAL_DEVICE_TEST_PLAN.md, status NOT RUN for
-  every configuration A–F. Battery drain, radio range, Doze and vendor battery managers are
+  every configuration A–F. A short first test is PHONE-TEST-30-MIN.md, also NOT RUN. Battery drain, radio range, Doze and vendor battery managers are
   all unmeasured.
 - No accessibility audit of the Android app. The dashboard has keyboard navigation,
   labelled map markers and contrast-checked colours, but was not tested with a screen

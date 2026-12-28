@@ -14,7 +14,7 @@ data class NodeConfig(val displayName: String, val platform: String = "android",
                       val port: Int = 47800, val discovery: Boolean = true)
 
 /**
- * A full NEXUS node: durable log, ingest, encrypted TCP links, anti-entropy sync, LAN discovery.
+ * A full NEXUS node: durable log, ingest, encrypted links over any [Transport], anti-entropy sync, LAN discovery.
  * Wire-compatible with the Python node, so phones mesh with laptops and with each other.
  */
 class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfig, dataDir: File?, staticPeers: List<String> = emptyList()) {
@@ -34,8 +34,9 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
     @Volatile private var foreground = true
     @Volatile private var startedAt = 0L
     @Volatile private var lastTopologyChange = 0L
-    /** Carriers this node listens and dials on. Only TCP is implemented (docs/TRANSPORT_ARCHITECTURE.md). */
-    val transports: List<Transport> = listOf(TcpTransport(config.port))
+    /** Carriers this node listens and dials on: TCP always, others while switched on (docs/TRANSPORT_ARCHITECTURE.md). */
+    private val transports = CopyOnWriteArrayList<Transport>(listOf(TcpTransport(config.port)))
+    private val dialErrors = ConcurrentHashMap<String, String>()     // address -> why the last attempt failed
     private var mcast: MulticastSocket? = null
     @Volatile var lastError: String? = null; private set
     @Volatile private var graphCache: GraphState? = null
@@ -74,6 +75,18 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
         pool.shutdownNow()
     }
 
+    /** Starts using another carrier, for example Bluetooth when the person turns it on. */
+    fun addTransport(t: Transport) { transports += t; if (running) pool.execute { serve(t) } }
+
+    /** Stops using a carrier: its links are closed and its addresses forgotten. Other carriers go on. */
+    fun removeTransport(t: Transport) {
+        transports -= t
+        t.close()
+        for (a in known.keys.filter(t::handles)) { known.remove(a); nextTry.remove(a); backoff.remove(a); dialErrors.remove(a) }
+    }
+
+    private fun carrierOf(address: String) = transports.firstOrNull { it.handles(address) }
+
     fun onChange(f: () -> Unit) { listeners += f }
     fun changed() { listeners.forEach { runCatching { it() } } }
     fun setJoinState(s: String) { joinState = s; changed() }
@@ -93,12 +106,18 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
 
     fun ownCert(): Map<String, Any?>? = log.events("applied", setOf("MEMBERSHIP_GRANTED")).lastOrNull { it.payload["node_id"] == nodeId }?.wire()
 
-    fun addPeer(address: String) { known.putIfAbsent(address.trim(), ""); nextTry.remove(address.trim()) }
+    fun addPeer(address: String) { known.putIfAbsent(address.trim(), ""); nextTry.remove(address.trim()); backoff.remove(address.trim()) }
+    /** Node id last seen at [address], or null while nobody has answered there. */
+    fun peerAt(address: String): String? = known[address]?.ifEmpty { null }
+    fun dialError(address: String): String? = dialErrors[address]
 
     fun sessionClosed(s: Session, reason: String) {
         sessions.remove(s.peerId, s)
         lastTopologyChange = System.currentTimeMillis()
         noteError(s.peerId.take(8), "closed: $reason")
+        // The same peer may still be near on another carrier (Wi-Fi gone, Bluetooth in reach): try that one soon.
+        val was = carrierOf(s.link.remoteAddress)
+        for ((a, id) in known) if (id == s.peerId && carrierOf(a) !== was) { backoff.remove(a); nextTry[a] = lastTopologyChange + (2000 * Math.random()).toLong() }
         changed()
     }
 
@@ -118,13 +137,18 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
 
     private fun attach(carrier: Duplex, initiator: Boolean, address: String?) {
         val link = try {
-            SecureLink.handshake(carrier, identity, group.groupId, initiator, ownCert(), caps(), ::authorize)
+            SecureLink.handshake(carrier, identity, group.groupId, initiator, ownCert(), caps()) { p ->
+                // The key is proven here. Remember who answers at this address even when the link is refused as
+                // "already connected": then a peer linked over Wi-Fi is not called over Bluetooth again and again.
+                address?.let { known.replace(it, p.nodeId) }
+                authorize(p)
+            }
         } catch (e: Exception) { runCatching { carrier.close() }; noteError(address ?: "inbound ${carrier.remote}", e.message); throw e }
         val s = Session(this, link, address)
         if (sessions.putIfAbsent(s.peerId, s) != null) { noteError(s.peerId.take(8), "duplicate link dropped"); link.close(); return }
         lastTopologyChange = System.currentTimeMillis()
         noteError(s.peerId.take(8), "linked (${if (initiator) "out" else "in"})")
-        address?.let { known[it] = s.peerId; backoff.remove(it) } // inbound ports are ephemeral: never redial them
+        address?.let { known[it] = s.peerId; backoff.remove(it); dialErrors.remove(it) } // inbound ports are ephemeral: never redial them
         s.start()
         changed()
     }
@@ -137,10 +161,14 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
     fun connect(address: String): Boolean {
         if (!dialing.add(address)) return false
         try {
-            val t = transports.firstOrNull { it.handles(address) } ?: throw IllegalArgumentException("no transport for $address")
+            val t = carrierOf(address) ?: throw IllegalArgumentException("no transport for $address")
             attach(t.dial(address, 4000), initiator = true, address = address)
             return true
-        } catch (e: Exception) { noteError(address, e.message); return false } finally { dialing.remove(address) }
+        } catch (e: Exception) {
+            noteError(address, e.message)
+            if (sessions[peerAt(address) ?: ""] == null) dialErrors[address] = e.message ?: e.javaClass.simpleName   // refused because already linked is no failure
+            return false
+        } finally { dialing.remove(address) }
     }
 
     /** Reconnect to every known address with exponential backoff + jitter. */
@@ -152,9 +180,10 @@ class Node(val identity: Identity, val group: GroupConfig, val config: NodeConfi
             for ((addr, pid) in known) {
                 if (pid.isNotEmpty() && (pid in connectedIds || (blocked[pid] ?: 0) > now)) continue
                 if (now < (nextTry[addr] ?: 0)) continue
+                val t = carrierOf(addr) ?: continue
                 val b = backoff[addr] ?: 1000L
                 nextTry[addr] = now + (b * (0.7 + 0.6 * Math.random())).toLong()
-                backoff[addr] = minOf(15_000L, b * 2)
+                backoff[addr] = minOf(t.maxBackoffMs, b * 2)
                 pool.execute { connect(addr) }
             }
         }

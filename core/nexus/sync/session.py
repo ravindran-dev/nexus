@@ -12,24 +12,30 @@ first, then by priority), and the receiver ACKs durably stored event ids. Afterw
 * per-peer token buckets limit events/s and bytes/s; a peer that keeps sending
   invalid events is disconnected and temporarily blocked.
 
-Flow control (Phase 2.1). Each session keeps at most ``WINDOW`` events in flight: sent
-and not yet acknowledged. In-flight and acknowledged ids are skipped when answering a
-summary or pushing, so a summary that is a few seconds old no longer makes the sender
-repeat events the peer is still processing. A receiver over its rate limit waits instead
-of discarding events it has already been sent; TCP flow control then slows the sender.
+Flow control (Phase 2.1). Each session limits the events in flight, sent and not yet
+acknowledged, in number and in bytes; the byte limit follows the speed of the link
+(``window.py``), so a slow link gets short messages that arrive whole. In-flight and
+acknowledged ids are skipped when answering a summary or pushing, so a summary that is a
+few seconds old no longer makes the sender repeat events the peer is still processing. A
+receiver over its rate limit waits instead of discarding events it has already been sent;
+TCP flow control then slows the sender.
 Unacknowledged events are offered again after ``INFLIGHT_TTL_S`` (lost frames, crashes),
 and the periodic summary still repairs anything else.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import time
+from collections import deque
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from ..protocol.envelope import Envelope, LinkMessage as L
 from ..security.ratelimit import TokenBucket
+from .window import INFLIGHT_TTL_S, WINDOW, SendWindow  # noqa: F401  (part of this module's interface)
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..node import NexusNode
@@ -41,8 +47,9 @@ BATCH_BYTES = 256 * 1024
 HEARTBEAT_S = 3.0
 PEER_TIMEOUT_S = 12.0
 MAX_INVALID = 20
-WINDOW = 400              # max events in flight per peer (below the receiver's burst of 600)
-INFLIGHT_TTL_S = 10.0     # unacknowledged events become eligible again after this
+MESSAGE_MAX_S = 120.0     # one message may take this long; the largest (512 KiB) needs 105 s at 5 KB/s
+ACKS_MAX = 5000           # acknowledgements waiting for one peer (bounded memory)
+PUSH_MAX = 5000           # new events waiting for one peer (bounded memory)
 KNOWN_MAX = 200_000       # ids remembered as held by the peer (bounded memory)
 
 
@@ -60,15 +67,22 @@ class SyncSession:
         self.invalid = 0
         self.rate_events = TokenBucket(rate_per_s=node.config.peer_event_rate, burst=node.config.peer_event_burst)
         self.rate_bytes = TokenBucket(rate_per_s=2_000_000, burst=4_000_000)
-        self._push_q: asyncio.Queue[Envelope] = asyncio.Queue(maxsize=5000)
+        self._push_q: asyncio.Queue[Envelope] = asyncio.Queue(maxsize=PUSH_MAX)
         self._tasks: list[asyncio.Task] = []
         self.closed = asyncio.Event()
         self.peer_summary: dict | None = None
-        self._inflight: dict[str, float] = {}   # event id -> monotonic send time
+        self._window = SendWindow()
+        self._inflight = self._window.flights   # events on their way to the peer
         self._known: dict[str, None] = {}       # ids the peer acknowledged or sent us (insertion-ordered)
-        self._window = asyncio.Event()
-        self._window.set()
-        self._pull_wanted = False
+        self._fresh: deque[Envelope] = deque()  # new events, most urgent first, then oldest first
+        self._backlog: deque[Envelope] = deque()  # what the peer's summary lacks
+        self._pushed: set[str] = set()          # ids of the message being sent that were new events
+        self._acks: dict[str, None] = {}        # received and stored, not acknowledged yet
+        self._lacks = False                     # the peer may lack more than it was sent
+        self._ask = False                       # say what we have and ask for the rest: at first, and after a full batch
+        self._beat_due = False
+        self._beat_sent = False                 # the last message was a heartbeat
+        self._work = asyncio.Event()            # wakes the writer
         self.initial_sync_done = asyncio.Event()
         # Admin side: the peer is not enrolled yet. The session carries nothing but its
         # JOIN_REQUEST until an administrator approves it (see NexusNode.approve_join).
@@ -80,17 +94,11 @@ class SyncSession:
                                     transport=self.transport, address=self.address,
                                     capabilities=self.link.peer.capabilities)
         self.node.store.audit("peer_connected", peer=self.peer_id, transport=self.transport, address=self.address)
-        self._tasks = [asyncio.create_task(self._guard(f)) for f in (self._reader, self._pusher, self._heartbeat)]
+        self._ask = not self.joining
+        self._tasks = [asyncio.create_task(self._guard(f)) for f in (self._reader, self._writer, self._heartbeat)]
         try:
-            if self.node.replica.role is None:
-                # We are the unenrolled side: ask to join. The admin answers with JOIN_STATUS
-                # and, once approved, our membership certificate arrives through normal sync.
-                await self.link.send({"t": L.JOIN_REQUEST.value, "display_name": self.node.config.display_name[:80],
-                                      "platform": self.node.config.platform, "requested_role": self.node.config.requested_role})
             if self.joining:
                 self.node.register_join_request(self)
-            else:
-                await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
             await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
         except Exception as exc:  # noqa: BLE001
             self.close_reason = str(exc)[:120]
@@ -128,8 +136,8 @@ class SyncSession:
     async def upgrade(self) -> None:
         """Peer was just enrolled: become a normal sync session."""
         self.joining = False
-        await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
-        await self._on_summary({"t": L.SYNC_REQUEST.value, "summary": self.peer_summary or {"vv": {}, "extras": {}}})
+        self._ask = True
+        self._on_summary({"t": L.SYNC_REQUEST.value, "summary": self.peer_summary or {"vv": {}, "extras": {}}})
 
     # ------------------------------------------------------------------ outbound
     def push(self, env: Envelope) -> None:
@@ -146,62 +154,132 @@ class SyncSession:
             self._push_q.put_nowait(env)
         except asyncio.QueueFull:
             pass  # heartbeat pull will repair
+        self._work.set()
 
-    async def _pusher(self) -> None:
+    def _wanted(self, env: Envelope) -> bool:
+        """False when the peer has it, or it is on its way there."""
+        return (env.event_id not in self._inflight and env.event_id not in self._known
+                and not (self.peer_summary is not None
+                         and self.node.store.summary_covers(self.peer_summary, env.origin, env.seq)))
+
+    async def _writer(self) -> None:
+        """The only one that sends. The reader and the heartbeat never do: writing can take
+        seconds on a slow link and for ever to a peer that is gone. Two peers that write while
+        neither reads would wait for each other."""
+        if self.node.replica.role is None:
+            # We are the unenrolled side: ask to join. The admin answers with JOIN_STATUS
+            # and, once approved, our membership certificate arrives through normal sync.
+            await self.link.send({"t": L.JOIN_REQUEST.value, "display_name": self.node.config.display_name[:80],
+                                  "platform": self.node.config.platform, "requested_role": self.node.config.requested_role})
         while True:
-            env = await self._push_q.get()
-            batch = [env]
-            while not self._push_q.empty() and len(batch) < BATCH_EVENTS:
-                batch.append(self._push_q.get_nowait())
-            batch.sort(key=lambda e: -e.priority)
-            while self._free() < len(batch) and not self.closed.is_set():
-                self._window.clear()
+            self._work.clear()
+            if not await self._send_next():
                 try:
-                    await asyncio.wait_for(self._window.wait(), 1.0)
+                    await asyncio.wait_for(self._work.wait(), 1.0)
                 except asyncio.TimeoutError:
                     pass
-            await self._send_events(batch, "push")
 
-    def _free(self) -> int:
-        """Free window slots, after forgetting in-flight entries that timed out."""
-        if self._inflight:
-            cutoff = time.monotonic() - INFLIGHT_TTL_S
-            for eid in [e for e, t in self._inflight.items() if t < cutoff]:
-                del self._inflight[eid]
-        return WINDOW - len(self._inflight)
-
-    def _mark_known(self, ids) -> None:
-        for eid in ids:
-            self._inflight.pop(eid, None)
-            self._known[eid] = None
-        while len(self._known) > KNOWN_MAX:
-            self._known.pop(next(iter(self._known)))
-
-    async def _send_events(self, envs: list[Envelope], kind: str = "pull") -> None:
-        envs = [e for e in envs if e.event_id not in self._inflight and e.event_id not in self._known]
-        if not envs:
-            return
-        now = time.monotonic()
-        for e in envs:
-            self._inflight[e.event_id] = now
-        if self.node.link_policy and not self.node.link_policy(self.node.node_id, self.peer_id):
-            return  # simulated partition: lost on the air after sending; the in-flight timeout recovers it
-        await self.link.send({"t": L.SYNC_RESPONSE.value, "events": [e.to_dict() for e in envs]})
-        self.events_out += len(envs)
-        self.node.metrics["events_sent"] += len(envs)
-        self.node.metrics[f"events_sent_{kind}"] += len(envs)
-
-    async def _heartbeat(self) -> None:
-        while True:
-            await asyncio.sleep(HEARTBEAT_S * (0.8 + 0.4 * random.random()))
-            if time.monotonic() - self.last_rx > PEER_TIMEOUT_S:
-                log.info("peer %s timed out", self.peer_id[:8])
-                return
+    async def _send_next(self) -> bool:
+        """One message: signs of life and acknowledgements first, so the peer can go on; then
+        events. False when there is nothing to send now."""
+        # Never two in a row while something else waits: on a slow link a long summary takes longer than the beat.
+        if self._beat_due and not self._beat_sent:
+            self._beat_due, self._beat_sent = False, True
             if self.joining:
                 await self.link.send({"t": L.HEARTBEAT.value})  # liveness only: nothing leaks before approval
             else:
                 await self.link.send({"t": L.HEARTBEAT.value, "summary": self.node.store.summary(),
                                       "status": self.node.peer_status()})
+            return True
+        self._beat_sent = False
+        if self._acks:
+            ids = list(islice(self._acks, BATCH_EVENTS))
+            for eid in ids:
+                del self._acks[eid]
+            await self.link.send({"t": L.ACK.value, "ids": ids})
+            return True
+        if self._ask:
+            self._ask = False
+            await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
+            return True
+        envs = self._next_events()
+        if not envs:
+            return False
+        await self._send_events(envs)
+        return True
+
+    def _next_events(self) -> list[Envelope]:
+        """The next message of events: new ones first, then what the peer's summary lacks."""
+        room = min(BATCH_EVENTS, self._window.room())
+        if room < 1:
+            return []
+        if not self._push_q.empty() and len(self._fresh) < PUSH_MAX:
+            while not self._push_q.empty() and len(self._fresh) < PUSH_MAX:
+                self._fresh.append(self._push_q.get_nowait())
+            self._fresh = deque(sorted(self._fresh, key=lambda e: -e.priority))   # equal ones keep their order
+        if not self._fresh and not self._backlog:
+            self._find_missing()
+        out: list[Envelope] = []
+        self._pushed.clear()
+        size, most = 0, self._window.message_bytes
+        while len(out) < room and (self._fresh or self._backlog):
+            new = bool(self._fresh)
+            waiting = self._fresh if new else self._backlog
+            env = waiting[0]
+            wanted = self._wanted(env)
+            n = len(json.dumps(env.to_dict(), separators=(",", ":"))) if wanted else 0
+            if out and wanted and size + n > most:
+                break
+            waiting.popleft()
+            if wanted:
+                self._window.sending(env.event_id, n)
+                out.append(env)
+                size += n
+                if new:
+                    self._pushed.add(env.event_id)
+        return out
+
+    def _find_missing(self) -> None:
+        """Looks up the next events the peer lacks, until there are none. Scans the store
+        once per BATCH_EVENTS events."""
+        if not self._lacks or self.peer_summary is None:
+            return
+        self._backlog.extend(self.node.store.missing_for(
+            self.peer_summary, BATCH_EVENTS, BATCH_BYTES, local_origin=self.node.node_id,
+            exclude=self._inflight.keys() | self._known.keys()))
+        self._lacks = bool(self._backlog)
+        if not self._lacks and not self._inflight:
+            self.initial_sync_done.set()
+
+    def _mark_known(self, ids: list[str]) -> None:
+        self._window.acked(ids)
+        for eid in ids:
+            self._known[eid] = None
+        while len(self._known) > KNOWN_MAX:
+            self._known.pop(next(iter(self._known)))
+        self._work.set()
+
+    async def _send_events(self, envs: list[Envelope]) -> None:
+        if self.node.link_policy and not self.node.link_policy(self.node.node_id, self.peer_id):
+            return  # simulated partition: lost on the air after sending; the in-flight timeout recovers it
+        pushed = len(self._pushed)
+        await self.link.send({"t": L.SYNC_RESPONSE.value, "events": [e.to_dict() for e in envs]})
+        self._window.written(e.event_id for e in envs)
+        self.events_out += len(envs)
+        self.node.metrics["events_sent"] += len(envs)
+        self.node.metrics["events_sent_push"] += pushed
+        self.node.metrics["events_sent_pull"] += len(envs) - pushed
+
+    async def _heartbeat(self) -> None:
+        while True:
+            await asyncio.sleep(HEARTBEAT_S * (0.8 + 0.4 * random.random()))
+            # A large message on a slow link counts as life while its bytes arrive, but not for ever.
+            if (time.monotonic() - max(self.last_rx, self.link.last_heard) > PEER_TIMEOUT_S
+                    or self.link.message_age() > MESSAGE_MAX_S):
+                log.info("peer %s timed out", self.peer_id[:8])
+                return
+            self._beat_due = True
+            self._work.set()
 
     # ------------------------------------------------------------------ inbound
     async def _reader(self) -> None:
@@ -225,22 +303,19 @@ class SyncSession:
                     return
                 continue
             if t in (L.SYNC_REQUEST.value, L.HEARTBEAT.value):
-                await self._on_summary(msg)
+                self._on_summary(msg)
             elif t == L.SYNC_RESPONSE.value:
                 await self._on_events(msg)
             elif t == L.ACK.value:
                 ids = [i for i in msg.get("ids", []) if isinstance(i, str)][:BATCH_EVENTS * 2]
                 self.node.store.record_acks(self.peer_id, ids)
                 self._mark_known(ids)
-                self._window.set()
-                if self._pull_wanted and self.peer_summary is not None:
-                    await self._answer(self.peer_summary)
             elif t == L.BYE.value:
                 return
             else:
                 self.invalid += 1
 
-    async def _on_summary(self, msg: dict) -> None:
+    def _on_summary(self, msg: dict) -> None:
         summary = msg.get("summary")
         if not isinstance(summary, dict):
             if msg.get("t") != L.HEARTBEAT.value:  # a bare heartbeat (join session) is liveness only
@@ -250,23 +325,8 @@ class SyncSession:
         status = msg.get("status") if isinstance(msg.get("status"), dict) else None
         self.node.store.upsert_peer(self.peer_id, summary=summary, last_seen=_ms(), last_sync=_ms(),
                                     **({"display_name": str(status.get("display_name", ""))[:80]} if status else {}))
-        sent = await self._answer(summary)
-        if not sent and not self._pull_wanted and (msg.get("t") == L.SYNC_REQUEST.value or not self.initial_sync_done.is_set()):
-            self.initial_sync_done.set()
-
-    async def _answer(self, summary: dict) -> int:
-        """Send the next batch the peer lacks, within the window. Returns events sent."""
-        free = self._free()
-        if free < 1:
-            self._pull_wanted = True     # resume when acknowledgements free the window
-            return 0
-        exclude = self._inflight.keys() | self._known.keys()
-        missing = self.node.store.missing_for(summary, min(BATCH_EVENTS, free), BATCH_BYTES,
-                                              local_origin=self.node.node_id, exclude=exclude)
-        self._pull_wanted = len(missing) >= min(BATCH_EVENTS, free)
-        if missing:
-            await self._send_events(missing)
-        return len(missing)
+        self._lacks = True
+        self._work.set()
 
     async def _on_events(self, msg: dict) -> None:
         events = msg.get("events")
@@ -297,15 +357,20 @@ class SyncSession:
                 self.invalid += 1
                 self.node.metrics["rejected"] += 1
         if acks:
+            self._acks.update(dict.fromkeys(acks))
+            if len(self._acks) > ACKS_MAX:
+                # An honest sender stops long before this: it has at most a few hundred events on their way.
+                await self.close("peer does not read")
+                return
             self._mark_known(acks)   # the peer holds what it sent us: never send it back
-            await self.link.send({"t": L.ACK.value, "ids": acks})
         if self.invalid > MAX_INVALID:
             self.node.block_peer(self.peer_id, seconds=300, reason="too many invalid events")
             await self.close("too many invalid events")
             return
         # pull again: there may be more than one batch outstanding
         if len(events) >= BATCH_EVENTS:
-            await self.link.send({"t": L.SYNC_REQUEST.value, "summary": self.node.store.summary()})
+            self._ask = True
+            self._work.set()
         self.initial_sync_done.set()
 
 

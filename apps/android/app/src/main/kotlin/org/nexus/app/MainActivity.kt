@@ -58,6 +58,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.nexus.core.BtStatus
 import org.nexus.core.Incident
 import org.nexus.core.Loc
 import org.nexus.core.Need
@@ -324,7 +325,7 @@ fun MapScreen(s: UiState, flash: Flash, open: (String) -> Unit) {
     val g = s.graph
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf(("${g?.incidents?.values?.count { it.st != "resolved" } ?: 0}") to "open incidents", ("${g?.resources?.size ?: 0}") to "resources",
-            ("${s.waitingToSend}") to "waiting to send").forEach { (v, l) ->
+            ("${s.unconfirmed}") to "not confirmed yet").forEach { (v, l) ->
             Column(Modifier.weight(1f)) { Text(v, fontSize = 20.sp, fontWeight = FontWeight.Bold); Muted(l, 12) } }
     }
     Spacer(Modifier.height(12.dp))
@@ -548,6 +549,41 @@ fun IncidentDetail(s: UiState, i: Incident, flash: Flash, back: () -> Unit) {
 }
 
 // ---------------------------------------------------------------- devices
+/** Bluetooth to paired phones. Android's permission is asked for here, when the person turns it on, and nowhere else. */
+@Composable
+fun BluetoothCard(b: BluetoothView, flash: Flash) {
+    val ctx = LocalContext.current
+    val radio = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { Engine.setBluetooth(true) }
+    fun on() { if (Engine.bluetoothRadioOff()) radio.launch(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) else Engine.setBluetooth(true) }
+    val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) on() else Engine.setBluetooth(true) }
+    fun turnOn() { if (Engine.bluetoothPermitted()) on() else perm.launch(Manifest.permission.BLUETOOTH_CONNECT) }
+    fun settings(action: String) = runCatching { ctx.startActivity(android.content.Intent(action).apply {
+        if (action == android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS) data = android.net.Uri.fromParts("package", ctx.packageName, null) }) }
+        .onFailure { flash.fail("Could not open Android's settings") }
+    @Composable fun Action(label: String, run: () -> Unit) = OutlinedButton(run, Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) { Text(label) }
+    Card {
+        H("Bluetooth")
+        when (b.status) {
+            BtStatus.NO_RADIO -> Muted("This phone has no Bluetooth. Wi-Fi and hotspot work as before.")
+            BtStatus.OFF -> { Muted("Reaches paired phones close by when there is no Wi-Fi or hotspot. Slower than Wi-Fi, and phones only: laptops still need Wi-Fi.")
+                Spacer(Modifier.height(4.dp)); Muted("New, and not yet tested between real phones.", 12); Spacer(Modifier.height(8.dp)); Action("Turn on Bluetooth", ::turnOn) }
+            BtStatus.NO_PERMISSION -> { Text("Android's “Nearby devices” permission was not given, so NEXUS cannot use Bluetooth. Wi-Fi and hotspot work as before.", color = C.amber, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp)); Action("Open app permissions") { settings(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS) } }
+            BtStatus.RADIO_OFF -> { Text("Bluetooth is off on this phone. NEXUS uses it again as soon as it is on.", color = C.amber, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp)); Action("Turn on Bluetooth", ::turnOn) }
+            BtStatus.FAILED -> Text("Other phones cannot reach this one over Bluetooth right now (${b.detail}). Trying again.", color = C.amber, fontSize = 13.sp)
+            BtStatus.ON -> if (b.phones.isEmpty()) Muted("On, but no phone is paired. Pair the two phones in Android's Bluetooth settings, then come back.")
+                else Muted("On. Tap Connect on one of the two phones; Bluetooth must be on in NEXUS on both.")
+        }
+        b.phones.forEach { p -> Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(if (p.linked) C.green else C.border)); Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) { Text(p.name, fontWeight = FontWeight.SemiBold); p.note?.let { Muted(it, 12) } }
+            if (!p.linked) TextButton({ Engine.connectBluetooth(p.address); flash.ok("Calling ${p.name} over Bluetooth") }) { Text(if (p.chosen) "Try now" else "Connect") } } }
+        if (b.status == BtStatus.ON || b.status == BtStatus.FAILED) { Spacer(Modifier.height(8.dp)); Action("Pair a phone in Android's settings") { settings(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS) } }
+        if (b.status != BtStatus.OFF && b.status != BtStatus.NO_RADIO) TextButton({ Engine.setBluetooth(false) }, contentPadding = PaddingValues(0.dp)) { Text("Turn off Bluetooth in NEXUS", color = C.muted) }
+    }
+}
+
 @Composable
 fun DevicesScreen(s: UiState, flash: Flash) {
     var addr by remember { mutableStateOf("") }; var err by remember { mutableStateOf<String?>(null) }
@@ -557,7 +593,7 @@ fun DevicesScreen(s: UiState, flash: Flash) {
         Card {
             H("This device"); Text(s.name, fontSize = 18.sp, fontWeight = FontWeight.Bold); Muted("${pretty(s.role)} · ${s.group?.name}")
             Spacer(Modifier.height(10.dp)); Fp(s.fingerprint)
-            Spacer(Modifier.height(10.dp)); Muted("${s.events} events stored on this phone · ${s.waitingToSend} waiting to be acknowledged", 12)
+            Spacer(Modifier.height(10.dp)); Muted("${s.events} events stored on this phone · ${s.unconfirmed} not confirmed yet", 12)
         }
         Card {
             H("Connected now · ${s.peers.size}")
@@ -566,6 +602,7 @@ fun DevicesScreen(s: UiState, flash: Flash) {
                 Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(C.green)); Spacer(Modifier.width(10.dp))
                 Column { Text(p.name, fontWeight = FontWeight.SemiBold); p.address?.let { Muted(it, 12) } } } }
         }
+        BluetoothCard(s.bluetooth, flash)
         Card {
             H("Group members · ${members.size}")
             members.forEach { m -> Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {

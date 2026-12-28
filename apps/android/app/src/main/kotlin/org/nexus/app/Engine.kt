@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.nexus.core.BtAddress
 import org.nexus.core.GraphState
 import org.nexus.core.GroupConfig
 import org.nexus.core.Identity
@@ -34,9 +35,11 @@ data class UiState(
     val peers: List<PeerView> = emptyList(),
     val graph: GraphState? = null,
     val events: Int = 0,
-    val waitingToSend: Int = 0,
+    /** Own entries no other device has acknowledged. Some of them may have arrived all the same. */
+    val unconfirmed: Int = 0,
     val tick: Long = 0,
     val serviceError: String? = null,
+    val bluetooth: BluetoothView = BluetoothView(),
 )
 
 class NexusApp : Application() {
@@ -54,6 +57,8 @@ object Engine {
     @Volatile var node: Node? = null; private set
     private lateinit var identity: Identity
     private var refreshJob: Job? = null
+    /** Bluetooth to paired phones; off until the person turns it on. */
+    private lateinit var bt: BluetoothLink
     private val cfgFile get() = File(ctx.filesDir, "node.json")
 
     /** True while an activity is on screen: only then is the UI refreshed periodically. */
@@ -63,6 +68,7 @@ object Engine {
 
     fun init(app: Context) {
         ctx = app.applicationContext
+        if (!::bt.isInitialized) bt = BluetoothLink(ctx) { scope.launch(Dispatchers.IO) { bt.update(); refresh() } }
         val cfg = readCfg()
         identity = (cfg["seed"] as? String)?.let { Identity.fromSeedHex(it) } ?: Identity.generate().also { writeCfg(cfg + ("seed" to it.seedHex())) }
         val g = (cfg["group"] as? Map<*, *>)?.let { GroupConfig.fromMap(it) }
@@ -89,6 +95,7 @@ object Engine {
         node = n
         n.onChange { requestRefresh() }
         n.start()
+        if (readCfg()["bluetooth"] == true) startBluetooth(n)
         startService()
         refresh()
         // Periodic refresh keeps "connected" and ages current while someone is looking at the
@@ -107,15 +114,19 @@ object Engine {
     /** Called from MainActivity.onStart/onStop. */
     fun setVisible(v: Boolean) {
         visible = v
-        if (v) { if (node != null && serviceError != null) startService(); refresh() }
+        if (v) {
+            if (node != null && serviceError != null) startService()
+            scope.launch(Dispatchers.IO) { bt.update(); refresh() }   // the permission may have changed in Android's settings
+        }
         node?.setForeground(v)
     }
 
     /** Leave the group: stop the node and forget group data (the device identity is kept). */
     fun leave() {
+        bt.stop()   // first: closing a Bluetooth link never waits for the other phone
         node?.stop(); node = null
         ctx.stopService(Intent(ctx, NodeService::class.java))
-        writeCfg(readCfg() - setOf("group", "peers"))
+        writeCfg(readCfg() - setOf("group", "peers", "bluetooth", "bluetooth_peers"))
         File(ctx.filesDir, "data").deleteRecursively()
         _state.value = UiState(name = _state.value.name, nodeId = identity.nodeId, fingerprint = identity.fingerprint)
     }
@@ -125,6 +136,24 @@ object Engine {
         require(Regex("^[0-9A-Za-z.\\-]+:[0-9]{2,5}$").matches(a)) { "Use host:port, e.g. 192.168.43.12:47800" }
         node?.addPeer(a)
         writeCfg(readCfg().let { it + ("peers" to ((it["peers"] as? List<*>).orEmpty() + a).distinct()) })
+    }
+
+    // ---- Bluetooth (docs/TRANSPORT_ARCHITECTURE.md)
+    fun bluetoothPermitted() = bt.permitted()
+    fun bluetoothRadioOff() = bt.radioOff()
+
+    private fun startBluetooth(n: Node) = bt.start(n, (readCfg()["bluetooth_peers"] as? List<*>).orEmpty().filterIsInstance<String>())
+
+    /** The switch on the Devices screen. It is remembered; what is missing (permission, radio) is shown, not asked for again. */
+    fun setBluetooth(on: Boolean) {
+        writeCfg(readCfg() + ("bluetooth" to on))
+        // Reads the saved switch again, so that of two quick taps the last one counts.
+        scope.launch(Dispatchers.IO) { node?.let { if (readCfg()["bluetooth"] == true) startBluetooth(it) else bt.stop() }; refresh() }
+    }
+
+    fun connectBluetooth(address: String) {
+        writeCfg(readCfg().let { it + ("bluetooth_peers" to ((it["bluetooth_peers"] as? List<*>).orEmpty() + address).distinct()) })
+        scope.launch(Dispatchers.IO) { bt.connect(address); refresh() }
     }
 
     private fun requestRefresh() {
@@ -138,10 +167,11 @@ object Engine {
         _state.value = UiState(
             group = n.group, name = n.config.displayName, nodeId = n.nodeId, fingerprint = identity.fingerprint,
             role = n.replica.role, joinState = n.joinState,
-            peers = n.peers().map { PeerView(it.peerId, n.nameOf(it.peerId).let { nm -> if (nm == it.peerId.take(8)) it.peerName ?: nm else nm }, it.address) },
+            peers = n.peers().map { PeerView(it.peerId, n.nameOf(it.peerId).let { nm -> if (nm == it.peerId.take(8)) it.peerName ?: nm else nm },
+                if (BtAddress.mac(it.link.remoteAddress) != null) "Bluetooth" else it.address) },
             graph = g, events = n.log.count(),
-            waitingToSend = n.log.countUnacked(n.nodeId),
-            tick = System.currentTimeMillis(), serviceError = serviceError)
+            unconfirmed = n.log.countUnacked(n.nodeId),
+            tick = System.currentTimeMillis(), serviceError = serviceError, bluetooth = bt.view())
     }
 
     fun nameOf(id: String) = node?.nameOf(id) ?: id.take(8)
