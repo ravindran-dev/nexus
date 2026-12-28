@@ -1,8 +1,10 @@
 package org.nexus.core
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Anti-entropy sync over one secure link (sync/session.py): summary exchange, event batches, ACKs, heartbeats.
  *  Flow control as in Python: at most [WINDOW] unacknowledged events in flight; in-flight and acknowledged ids are
@@ -15,8 +17,9 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
     @Volatile var peerName: String? = null
     var eventsIn = 0; var eventsOut = 0; private var invalid = 0
     private val queue = LinkedBlockingQueue<Event>(5000)
-    @Volatile var closed = false; private set
-    private val threads = ArrayList<Thread>()
+    private val ending = AtomicBoolean()
+    val closed: Boolean get() = ending.get()
+    private val threads = CopyOnWriteArrayList<Thread>()               // the first may close the session while start() adds the others
     private val inflight = ConcurrentHashMap<String, Long>()          // id -> send time (ms)
     private val known = object : LinkedHashMap<String, Boolean>() {     // ids the peer holds (bounded)
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Boolean>) = size > KNOWN_MAX
@@ -45,8 +48,7 @@ class Session(private val node: Node, val link: SecureLink, val address: String?
     private fun send(m: Map<String, Any?>) = link.send(m)
 
     fun close(reason: String) {
-        if (closed) return
-        closed = true
+        if (!ending.compareAndSet(false, true)) return
         runCatching { send(mapOf("t" to "BYE", "reason" to reason)) }
         link.close()
         threads.forEach { if (it !== Thread.currentThread()) it.interrupt() }
